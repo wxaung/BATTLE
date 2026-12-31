@@ -34,11 +34,16 @@
     </div>
 
     <div class="hud-top-center">
+      <div id="bossBar" class="boss-bar hidden">
+        <div class="boss-name" id="bossName">大坝指挥官</div>
+        <div class="boss-track"><div class="boss-fill" id="bossFill"></div></div>
+      </div>
+      <div id="alarmBanner" class="alarm-banner hidden"><i class="blip red"></i><span id="alarmText">全区警戒</span></div>
       <div id="toastStack"></div>
       <div id="interactBox" class="hidden">
         <div class="interact-title" id="interactTitle">搜索物资箱</div>
         <div class="interact-bar"><div class="interact-fill" id="interactFill"></div></div>
-        <div class="interact-key">按住 <kbd>E</kbd> 搜刮</div>
+        <div class="interact-key" id="interactKey">按住 <kbd>E</kbd> 搜刮</div>
       </div>
       <div id="extractBox" class="hidden">
         <div class="interact-title">正在撤离 · 保持区域内</div>
@@ -56,6 +61,15 @@
         <div class="card-label">已搜刮物资</div>
         <div class="loot-value"><span class="yen">¥</span><span id="lootValue">0</span></div>
         <div class="loot-sub"><span id="killCount">击杀 0</span><span id="itemCount">物品 0</span></div>
+      </div>
+      <div class="hud-card secure-card" id="secureCard">
+        <div class="card-label">安全箱 <span id="secureSlots">0/2</span></div>
+        <div class="secure-items" id="secureItems"><span class="secure-empty">空</span></div>
+        <div class="secure-hint" id="secureHint">搜刮后可存入物资</div>
+      </div>
+      <div class="hud-card key-card" id="keyCard">
+        <div class="card-label">门禁卡</div>
+        <div class="key-items" id="keyItems"><span class="key-chip red none">红卡 <i>×0</i></span><span class="key-chip blue none">蓝卡 <i>×0</i></span></div>
       </div>
     </div>
 
@@ -103,7 +117,16 @@
       </div>
     </div>
 
-    <div class="hud-hint">WASD 移动 · 鼠标瞄准/左键射击 · 右键精准瞄准 · Shift 冲刺 · C 蹲伏 · E 搜刮 · R 换弹 · 1/2 切枪 · Tab 战术地图 · Esc 暂停</div>
+    <div class="hud-hint">WASD 移动 · 左键射击 · 右键瞄准 · Shift 冲刺 · C 蹲伏 · E 搜刮/扶起/开门 · V 安全箱 · R 换弹 · 1/2 切枪 · G/Q/H 投掷与医疗 · M/中键 标记 · Tab 战术地图 · Esc 暂停</div>
+    <div id="downedOverlay" class="downed-overlay hidden">
+      <div class="downed-box">
+        <div class="downed-tag">OPERATOR DOWN</div>
+        <div class="downed-title">你已倒地</div>
+        <div class="downed-count"><span id="downedTimer">30</span><small>秒后阵亡</small></div>
+        <div class="downed-bar"><div class="downed-fill" id="downedFill"></div></div>
+        <div class="downed-hint" id="downedHint">等待队友靠近并按住 E 扶起</div>
+      </div>
+    </div>
     <div id="tacticalMap" class="hidden">
       <div class="tac-title">战术地图 <span>TAB 关闭</span></div>
       <canvas id="tacCanvas" width="720" height="510"></canvas>
@@ -112,6 +135,8 @@
         <span><i class="legend-dot enemy"></i> 已发现敌情</span>
         <span><i class="legend-dot loot"></i> 物资容器</span>
         <span><i class="legend-dot extract"></i> 撤离点</span>
+        <span><i class="legend-dot red"></i> 红卡门禁</span>
+        <span><i class="legend-dot blue"></i> 蓝卡门禁</span>
       </div>
     </div>
   </div>
@@ -128,6 +153,8 @@
           </div>
         </div>
         <div class="header-right">
+          <div class="funds-pill" title="仓库资金"><span>资金</span><b>¥<span id="fundsValue">0</span></b></div>
+          <button class="btn small warehouse-btn" id="btnWarehouse">仓库</button>
           <div class="status-pill"><i class="blip green"></i> 战区可进入</div>
           <button class="icon-btn" id="btnMuteLobby" title="静音切换">♪</button>
         </div>
@@ -147,7 +174,7 @@
           <div class="deploy-row">
             <div class="deploy-note">
               <div>目标：搜刮高价值物资并抵达撤离点</div>
-              <div class="muted">阵亡将丢失本局携带物资 · 撤离成功计入总收益</div>
+              <div class="muted">阵亡仅安全箱内物资可带回 · 撤离成功收益自动存入仓库</div>
             </div>
             <button class="deploy-btn" id="btnDeploy"><span>开始行动</span> <i>DEPLOY →</i></button>
           </div>
@@ -193,14 +220,26 @@
             <ul>
               <li><b>北门撤离点</b>：开局开放，需在绿色烟雾区内停留 8 秒</li>
               <li><b>东南应急点</b>：开局 60 秒后开放，停留 5 秒撤离</li>
+              <li><b>安全箱</b>：2 格容量，搜刮后按 <kbd>V</kbd> 存入；撤离失败仅安全箱内物资入账</li>
+              <li><b>倒地与救援</b>：联机中生命归零先倒地（30 秒），队友靠近按住 <kbd>E</kbd> 1.5 秒扶起并恢复 30% 生命；无人救援则阵亡，全员倒地即行动失败</li>
               <li>撤离读条过半会触发敌方增援，注意警戒</li>
               <li>倒计时结束未能撤离视为行动失败</li>
+            </ul>
+          </div>
+          <div class="brief-section">
+            <h4>高价值目标与门禁</h4>
+            <ul>
+              <li><b>大坝指挥官</b>（困难及以上）：坐镇坝体哨所，2 名精锐护卫随行；击毙后全区警戒 30 秒（敌人视距/移速提升）、撤离窗口 +60 秒，并掉落指挥官密钥与红色门禁卡</li>
+              <li><b>门禁密室</b>：两间上锁密室，需对应门禁卡靠近后按 <kbd>E</kbd> 开门；红卡出自情报终端与指挥官，蓝卡出自保险箱，金库箱价值最高</li>
             </ul>
           </div>
           <div class="brief-section">
             <h4>战术要点</h4>
             <ul>
               <li>按住 <kbd>E</kbd> 搜刮物资箱，保险箱价值最高但耗时更长</li>
+              <li><kbd>E</kbd> 还用于扶起倒地队友与开启门禁，靠近时优先于搜刮</li>
+              <li><kbd>V</kbd> 自动把最值钱的物资装进安全箱（2 格：单件大件占 2 格，或两件小件各占 1 格）</li>
+              <li>按 <kbd>M</kbd> 或鼠标中键标记光标位置，自动识别敌人 / 物资 / 注意；联机时全队可见（冷却 1 秒）</li>
               <li>开火与冲刺会产生噪音，吸引附近 AI 巡逻兵</li>
               <li>使用 <kbd>Q</kbd> 烟雾弹遮蔽视线，<kbd>G</kbd> 破片雷清场</li>
               <li>红色油桶可射击引爆，产生连锁伤害</li>
@@ -243,6 +282,10 @@
         <div class="result-cell"><span>行动用时</span><b id="resTime">00:00</b></div>
         <div class="result-cell"><span>搜刮容器</span><b id="resBoxes">0</b></div>
       </div>
+      <div class="result-earn">
+        <div><span>本次入账</span><b id="resEarned">¥0</b></div>
+        <div><span>仓库资金</span><b id="resFunds">¥0</b></div>
+      </div>
       <div class="result-loot" id="resLootList"></div>
       <div class="dialog-actions">
         <button class="btn primary" id="btnAgain">再次部署</button>
@@ -250,10 +293,50 @@
       </div>
     </div>
   </div>
+
+  <!-- ============ 仓库 / 本地档案 ============ -->
+  <div id="screenWarehouse" class="overlay hidden">
+    <div class="warehouse-shell">
+      <header class="warehouse-header">
+        <div>
+          <div class="wh-title">仓库 <small>WAREHOUSE</small></div>
+          <div class="wh-sub">本地档案 · 自动保存至本机浏览器</div>
+        </div>
+        <button class="btn small ghost" id="btnWarehouseClose">返回大厅</button>
+      </header>
+
+      <div class="wh-funds">
+        <div class="wh-funds-label">可用资金</div>
+        <div class="wh-funds-value">¥<span id="whFunds">0</span></div>
+        <div class="wh-funds-sub">累计收益 ¥<span id="whTotalEarned">0</span></div>
+      </div>
+
+      <div class="wh-stats">
+        <div><span>行动次数</span><b id="whRaids">0</b></div>
+        <div><span>成功撤离</span><b id="whExtracts">0</b></div>
+        <div><span>行动失败</span><b id="whFailures">0</b></div>
+        <div><span>撤离率</span><b id="whRate">0%</b></div>
+        <div><span>总击杀</span><b id="whKills">0</b></div>
+        <div><span>最佳单局</span><b id="whBestLabel">—</b></div>
+      </div>
+
+      <div class="panel-head"><span class="num">01</span> 武器库 <small>ARMORY · 解锁后可在配装中选用</small></div>
+      <div class="wh-weapons" id="whWeapons"></div>
+
+      <div class="panel-head"><span class="num">02</span> 最近行动 <small>RECENT RAIDS</small></div>
+      <div class="wh-history" id="whHistory"></div>
+
+      <div class="wh-footer">
+        <div class="wh-note">撤离成功收益自动存入仓库；行动失败不计收益。档案仅保存在本机浏览器，清除浏览器数据会一并丢失。</div>
+        <button class="btn tiny ghost" id="btnProfileReset">清空本地存档</button>
+      </div>
+    </div>
+  </div>
 </div>
 
 <script src="net.js"></script>
 <script src="data.js"></script>
+<script src="profile.js"></script>
 <script src="game.js"></script>
 </body>
 </html>

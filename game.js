@@ -29,16 +29,18 @@ const UI = {
   ammoMag: $('ammoMag'), ammoReserve: $('ammoReserve'),
   reloadTrack: $('reloadTrack'), reloadFill: $('reloadFill'),
   tacticalMap: $('tacticalMap'), damageFlash: $('damageFlash'),
-  statExtracts: $('statExtracts'), statEarnings: $('statEarnings'), statKills: $('statKills')
+  statExtracts: $('statExtracts'), statEarnings: $('statEarnings'), statKills: $('statKills'),
+  fundsValue: $('fundsValue'),
+  secureCard: $('secureCard'), secureSlots: $('secureSlots'), secureItems: $('secureItems'), secureHint: $('secureHint'),
+  interactKey: $('interactKey'),
+  bossBar: $('bossBar'), bossName: $('bossName'), bossFill: $('bossFill'),
+  alarmBanner: $('alarmBanner'), alarmText: $('alarmText'),
+  keyCard: $('keyCard'), keyItems: $('keyItems'),
+  downedOverlay: $('downedOverlay'), downedTimer: $('downedTimer'), downedFill: $('downedFill'), downedHint: $('downedHint')
 };
 
 let state = 'lobby';
 let sel = { operator: 'assault', weapon: 'm4a1', difficulty: 'normal' };
-let career = { extracts: 0, earnings: 0, kills: 0 };
-try {
-  const saved = JSON.parse(localStorage.getItem('delta_ops_career') || 'null');
-  if (saved) career = Object.assign(career, saved);
-} catch (e) {}
 
 let world, player, enemies, bullets, particles, decals, smokes, projectiles, pickups;
 let bgCanvas, lobbyWorld;
@@ -57,10 +59,28 @@ let inputQueue = [];       // guest 待发送的离散动作
 let netAccum = 0, snapAccum = 0;
 let lastNetConfig = null;
 
+// 战术标记（Ping）：中键或 M 打点，自动识别 敌人 / 物资 / 注意
+let pings = [];            // { pid, x, y, kind, by, name, life, maxLife }
+let pingSeq = 1;
+const PING_TTL = 3, PING_CD = 1;
+const PING_STYLE = {
+  enemy: { color: '#ff5a4a', label: '敌人' },
+  loot: { color: '#e6b35a', label: '物资' },
+  care: { color: '#6fd3e0', label: '注意' }
+};
+const PING_KINDS = ['enemy', 'loot', 'care'];
+
+// 门禁卡与 Boss 警戒（M5）
+let keyCards = { red: 0, blue: 0 };
+let alarm = 0;
+
 /* ============================================================
    大厅配装
    ============================================================ */
 function renderLobbyCards() {
+  // 当前主武器若未解锁（例如清空了档案或被房主配装覆盖），回退到默认武器
+  if (!WEAPONS[sel.weapon] || !Profile.isUnlocked(sel.weapon)) sel.weapon = 'm4a1';
+
   const opGrid = $('operatorGrid');
   opGrid.innerHTML = OPERATORS.map(o => `
     <button class="sel-card ${sel.operator === o.id ? 'selected' : ''}" data-type="op" data-id="${o.id}">
@@ -75,8 +95,10 @@ function renderLobbyCards() {
     </button>`).join('');
 
   const wGrid = $('weaponGrid');
-  wGrid.innerHTML = Object.values(WEAPONS).map(w => `
-    <button class="sel-card ${sel.weapon === w.id ? 'selected' : ''}" data-type="weapon" data-id="${w.id}">
+  wGrid.innerHTML = Object.values(WEAPONS).map(w => {
+    const locked = !Profile.isUnlocked(w.id);
+    return `
+    <button class="sel-card ${sel.weapon === w.id ? 'selected' : ''} ${locked ? 'locked' : ''}" data-type="weapon" data-id="${w.id}">
       <div class="sc-tag">${w.tag}</div>
       <div class="sc-name">${w.name}</div>
       <div class="sc-desc">伤害 ${w.dmg} · 弹匣 ${w.mag} · 射速 ${w.rpm} RPM</div>
@@ -84,8 +106,9 @@ function renderLobbyCards() {
         <div class="stat-mini">伤害 <i class="bar"><i style="width:${w.stats[0]}%"></i></i></div>
         <div class="stat-mini">射速 <i class="bar"><i style="width:${w.stats[1]}%"></i></i></div>
         <div class="stat-mini">操控 <i class="bar"><i style="width:${w.stats[2]}%"></i></i></div>
-      </div>
-    </button>`).join('');
+      </div>${locked ? '<div class="sc-lock">未解锁 · 前往仓库解锁</div>' : ''}
+    </button>`;
+  }).join('');
 
   const dGrid = $('difficultyGrid');
   dGrid.innerHTML = DIFFICULTIES.map(d => `
@@ -100,7 +123,13 @@ function renderLobbyCards() {
       SFX.init(); SFX.ui();
       const t = el.dataset.type, id = el.dataset.id;
       if (t === 'op') sel.operator = id;
-      else if (t === 'weapon') sel.weapon = id;
+      else if (t === 'weapon') {
+        if (!Profile.isUnlocked(id)) {
+          toast('「' + (WEAPONS[id] ? WEAPONS[id].short : id) + '」尚未解锁，请前往仓库解锁', 'warn');
+          return;
+        }
+        sel.weapon = id;
+      }
       else sel.difficulty = id;
       window.__loadout = sel;
       if (Net.inRoom()) Net.sendLoadout();
@@ -109,9 +138,11 @@ function renderLobbyCards() {
   });
 
   window.__loadout = sel;
-  UI.statExtracts.textContent = career.extracts;
-  UI.statEarnings.textContent = '¥' + career.earnings;
-  UI.statKills.textContent = career.kills;
+  const pf = Profile.snapshot();
+  UI.statExtracts.textContent = pf.extracts;
+  UI.statEarnings.textContent = '¥' + fmtNum(pf.totalEarned);
+  UI.statKills.textContent = pf.kills;
+  UI.fundsValue.textContent = fmtNum(pf.funds);
 }
 
 function renderBriefMap() {
@@ -166,18 +197,30 @@ function createPlayer(opId = sel.operator, weaponId = sel.weapon, x = world.spaw
     healTimer: 0, healTotal: 2.2,
     grenades: op.grenades, smokes: op.smokes, medkits: op.medkits,
     flashlight: true, crouching: false, sprinting: false, ads: false,
-    moving: false, noise: 0, damageFlash: 0, stepAccum: 0,
+    moving: false, noise: 0, damageFlash: 0, stepAccum: 0, pingCd: 0,
+    downed: false, downTimer: 0, reviveProgress: 0, invuln: 0,
     input: { mx: 0, my: 0, aim: -Math.PI / 2, sprint: false, crouch: false, ads: false, fire: false, search: false }
   };
 }
 
 function currentWeaponOf(p) { return p.active === 'primary' ? p.primary : p.secondary; }
 function currentWeapon() { return currentWeaponOf(player); }
-function allPlayers() { return netMode === 'host' ? [player, ...teammates].filter(t => t && t.alive) : (player.alive ? [player] : []); }
+// 可战斗成员：存活且未倒地（敌人索敌、搜刮、撤离均只看这些成员）
+function isActive(p) { return !!(p && p.alive && !p.downed); }
+function allPlayers() {
+  if (netMode === 'host') return [player, ...teammates].filter(isActive);
+  if (netMode === 'guest') return [player, ...teammates].filter(isActive);
+  return isActive(player) ? [player] : [];
+}
+// 小队全员（含倒地）：用于判定团灭与救援目标
+function allMembers() {
+  if (netMode === 'host' || netMode === 'guest') return [player, ...teammates].filter(t => t && t.alive);
+  return player && player.alive ? [player] : [];
+}
 function nearestPlayer(x, y) {
   let best = null, bd = Infinity;
   for (const p of allPlayers()) {
-    if (!p.alive) continue;
+    if (!isActive(p)) continue;
     const d = dist(x, y, p.x, p.y);
     if (d < bd) { bd = d; best = p; }
   }
@@ -187,7 +230,7 @@ function nearestPlayer(x, y) {
 function spawnEnemies() {
   const diff = DIFFICULTIES.find(d => d.id === sel.difficulty);
   const spawns = world.enemySpawns.slice().sort(() => Math.random() - 0.5).slice(0, diff.enemies);
-  return spawns.map(([x, y], idx) => {
+  const list = spawns.map(([x, y], idx) => {
     let type = 'scav';
     if (idx === 7 || idx === 8 || idx === 15) type = 'sniper';
     else if (Math.random() < diff.eliteChance) type = 'elite';
@@ -216,6 +259,40 @@ function spawnEnemies() {
       strafeTimer: rand(0.8, 2.0), laser: 0, dead: false, hitFlash: 0
     };
   });
+  // 大坝指挥官（Boss）：困难及以上投放，配 2 名精锐护卫
+  if (sel.difficulty === 'hard' || sel.difficulty === 'extreme') {
+    const bx = world.bossSpawn.x, by = world.bossSpawn.y;
+    const bdef = ENEMY_TYPES.boss;
+    const bwps = [{ x: bx - 130, y: by }, { x: bx + 110, y: by - 80 }, { x: bx + 10, y: by + 120 }].map(pt => {
+      const t = { x: clamp(pt.x, 80, WORLD.w - 80), y: clamp(pt.y, 80, WORLD.h - 80), r: bdef.radius };
+      resolveCircleWalls(t, world.walls);
+      return { x: t.x, y: t.y };
+    });
+    list.push({
+      x: bx, y: by, r: bdef.radius, type: 'boss', def: bdef,
+      hp: bdef.hp, armor: bdef.armor, angle: Math.PI / 2, aim: 0,
+      state: 'patrol', waypoints: bwps, wpIndex: 0,
+      target: null, lastSeen: null, searchTimer: 0, alert: 0, spotted: 0,
+      fireCd: rand(0.4, 1.0), strafeDir: 1, strafeTimer: 1.4, laser: 0, dead: false, hitFlash: 0
+    });
+    const gdef = ENEMY_TYPES.elite;
+    for (let i = 0; i < 2; i++) {
+      const t = {
+        x: clamp(bx + (i ? 72 : -72), 80, WORLD.w - 80),
+        y: clamp(by + (i ? 46 : 58), 80, WORLD.h - 80),
+        r: gdef.radius
+      };
+      resolveCircleWalls(t, world.walls);
+      list.push({
+        x: t.x, y: t.y, r: gdef.radius, type: 'elite', def: gdef,
+        hp: gdef.hp, armor: gdef.armor, angle: rand(0, Math.PI * 2), aim: 0,
+        state: 'patrol', waypoints: [{ x: t.x, y: t.y }], wpIndex: 0,
+        target: null, lastSeen: null, searchTimer: 0, alert: 0, spotted: 0,
+        fireCd: rand(0.4, 1.1), strafeDir: i ? 1 : -1, strafeTimer: rand(0.9, 1.8), laser: 0, dead: false, hitFlash: 0
+      });
+    }
+  }
+  return list;
 }
 
 function startRaid(config = null) {
@@ -232,6 +309,8 @@ function startRaid(config = null) {
     sel.difficulty = config.difficulty || 'normal';
     if (netMode === 'guest') { sel.operator = config.operator; sel.weapon = config.weapon; }
   }
+  // 未解锁的武器不能带入战局（联机 guest 由房主配装，不做限制）
+  if (netMode !== 'guest' && !Profile.isUnlocked(sel.weapon)) sel.weapon = 'm4a1';
 
   world = buildWorld();
   prerenderMap();
@@ -248,6 +327,9 @@ function startRaid(config = null) {
   elapsed = 0; raidTime = CONFIG.raidDuration;
   kills = 0; boxesSearched = 0; lootValue = 0; lootItems = [];
   extractProgress = 0; extractZone = null; hitMarker = 0;
+  pings = []; player.pingCd = 0;
+  keyCards = { red: 0, blue: 0 };
+  alarm = 0;
 
   if (netMode === 'host') {
     const members = config.members || [];
@@ -303,23 +385,47 @@ function showResult(success, reason, data) {
   $('resultTag').textContent = success ? 'MISSION COMPLETE · EXTRACTED' : 'MISSION FAILED · KIA';
   $('resultTitle').textContent = success ? '撤离成功' : '行动失败';
   $('resultDesc').textContent = reason;
-  const earned = success ? Math.round(data.loot || 0) : 0;
-  $('resLoot').textContent = '¥' + earned;
+  const items = Array.isArray(data.items) ? data.items : [];
+  const totalLoot = Math.round(data.loot || 0);
+  const secItems = items.filter(it => it && it.secured);
+  const bagItems = items.filter(it => it && !it.secured);
+  const securedValue = secItems.reduce((s, it) => s + (Number(it.value) || 0), 0);
+  $('resLoot').textContent = '¥' + totalLoot;
   $('resKills').textContent = data.kills || 0;
   $('resTime').textContent = fmtTime(data.elapsed || 0);
   $('resBoxes').textContent = data.boxes || 0;
-  if (success) {
-    career.extracts++; career.earnings += earned; career.kills += (data.kills || 0);
-    try { localStorage.setItem('delta_ops_career', JSON.stringify(career)); } catch (e) {}
-    SFX.extract();
-  } else SFX.hurt();
 
-  const items = data.items || [];
+  // 入账到本地档案：联机时每个客户端各自记录本机档案
+  const rec = Profile.recordResult({
+    success, loot: totalLoot, items, kills: data.kills || 0, elapsed: data.elapsed || 0,
+    boxes: data.boxes || 0, difficulty: sel.difficulty
+  });
+  $('resEarned').textContent = (rec.earned > 0 ? '+¥' : '¥') + fmtNum(rec.earned);
+  $('resEarned').classList.toggle('pos', rec.earned > 0);
+  $('resFunds').textContent = '¥' + fmtNum(rec.funds);
+
+  if (success) SFX.extract();
+  else SFX.hurt();
+
   const list = $('resLootList');
-  if (success && items.length) {
-    list.innerHTML = items.map(it => `<div class="rl-row"><span>${it.name}</span><b>¥${it.value}</b></div>`).join('');
+  if (!items.length) {
+    list.innerHTML = `<div class="empty-note">${success ? '未搜刮到物资' : '未搜刮到物资 · 安全箱为空'}</div>`;
+  } else if (success) {
+    list.innerHTML =
+      `<div class="rl-head">携带撤离物资 · ${items.length} 件 · ¥${fmtNum(totalLoot)}</div>` +
+      items.map(it => `<div class="rl-row"><span>${it.name}${it.secured ? '<i class="rl-safe">安全箱</i>' : ''}</span><b>¥${fmtNum(it.value)}</b></div>`).join('');
   } else {
-    list.innerHTML = `<div class="empty-note">${success ? '未搜刮到物资' : '阵亡或超时，本局携带物资已丢失'}</div>`;
+    let html = '';
+    if (secItems.length) {
+      html += `<div class="rl-head safe">安全箱保留 · ¥${fmtNum(securedValue)}</div>` +
+        secItems.map(it => `<div class="rl-row kept"><span>${it.name}<i class="rl-safe">安全箱</i></span><b>+¥${fmtNum(it.value)}</b></div>`).join('');
+    }
+    if (bagItems.length) {
+      html += `<div class="rl-head lost">背包物资丢失 · ¥${fmtNum(Math.max(0, totalLoot - securedValue))}</div>` +
+        bagItems.map(it => `<div class="rl-row lost"><span>${it.name}</span><b>-¥${fmtNum(it.value)}</b></div>`).join('');
+    }
+    if (secItems.length) html += '<div class="rl-note">行动失败仅保留安全箱内物资，其余已丢失。</div>';
+    list.innerHTML = html || '<div class="empty-note">未搜刮到物资</div>';
   }
   renderLobbyCards();
 }
@@ -383,19 +489,90 @@ function updateHUD(force = false) {
   UI.lootValue.textContent = Math.round(lootValue);
   UI.killCount.textContent = '击杀 ' + kills;
   UI.itemCount.textContent = '物品 ' + lootItems.length;
+  updateSecureHUD();
   UI.enemyCount.textContent = enemies.filter(e => !e.dead && (e.spotted > 0 || dist(player.x, player.y, e.x, e.y) < player.op.scanRange)).length + ' 敌情';
 
   let status = '状态正常';
-  if (netMode !== 'solo' && !player.alive) status = '已阵亡 · 观战队友';
+  if (player.downed) status = '倒地 · 等待救援 ' + Math.ceil(player.downTimer || 0) + 's';
+  else if (netMode !== 'solo' && !player.alive) status = '已阵亡 · 观战队友';
   else if (extractZone) status = '正在撤离 ' + Math.floor(extractProgress * 100) + '%';
   else if (player.healTimer > 0) status = '使用医疗包中…';
   else if (player.hp < 35) status = '危险 · 生命值偏低';
   else if (player.armor <= 0) status = '护甲已损毁';
+  else if (alarm > 0) status = '全区警戒中';
   else if (enemies.some(e => !e.dead && e.state === 'combat')) status = '交战中';
-  UI.opStatus.textContent = status + (netMode !== 'solo' ? ' · 小队 ' + allPlayers().filter(tp => tp.alive).length + '/' + (teammates.length + 1) : '');
+  UI.opStatus.textContent = status + (netMode !== 'solo' ? ' · 小队 ' + allPlayers().length + '/' + (teammates.length + 1) : '');
 
+  updateBossHUD();
+  updateAlarmHUD();
+  updateKeyHUD();
+  updateDownedHUD();
   drawMinimap();
   if (tacOpen) drawTacticalMap();
+}
+
+// Boss 血条（房主与客端都从当前 enemies 中读取）
+function updateBossHUD() {
+  if (!UI.bossBar) return;
+  const boss = enemies.find(e => !e.dead && e.type === 'boss');
+  UI.bossBar.classList.toggle('hidden', !boss);
+  if (!boss) return;
+  const maxHp = boss.def ? boss.def.hp : (boss.maxHp || 1);
+  UI.bossName.textContent = '大坝指挥官 · ' + Math.ceil(Math.max(0, boss.hp)) + ' / ' + maxHp;
+  UI.bossFill.style.width = clamp(boss.hp / maxHp, 0, 1) * 100 + '%';
+}
+
+// 全区警戒倒计时横幅
+function updateAlarmHUD() {
+  if (!UI.alarmBanner) return;
+  const on = alarm > 0 && state === 'playing';
+  UI.alarmBanner.classList.toggle('hidden', !on);
+  if (on) UI.alarmText.textContent = '全区警戒 · 敌人视距/移速提升 · 剩余 ' + Math.ceil(alarm) + 's';
+}
+
+// 门禁卡库存
+function updateKeyHUD() {
+  if (!UI.keyItems) return;
+  const r = keyCards.red || 0, b = keyCards.blue || 0;
+  UI.keyItems.innerHTML =
+    '<span class="key-chip red' + (r > 0 ? '' : ' none') + '">红卡 <i>×' + r + '</i></span>' +
+    '<span class="key-chip blue' + (b > 0 ? '' : ' none') + '">蓝卡 <i>×' + b + '</i></span>';
+}
+
+// 倒地遮罩与倒计时
+function updateDownedHUD() {
+  if (!UI.downedOverlay) return;
+  const down = !!player.downed && state === 'playing';
+  UI.downedOverlay.classList.toggle('hidden', !down);
+  if (!down) return;
+  UI.downedTimer.textContent = Math.ceil(player.downTimer || 0);
+  const rp = clamp(player.reviveProgress || 0, 0, 1);
+  UI.downedFill.style.width = rp * 100 + '%';
+  UI.downedHint.textContent = rp > 0
+    ? '队友正在扶起… ' + Math.round(rp * 100) + '%'
+    : '等待队友靠近并按住 E 扶起 · 倒计时结束将阵亡';
+}
+
+function updateSecureHUD() {
+  const cap = CONFIG.secureSlots;
+  const used = secureUsed();
+  const list = secureList();
+  UI.secureSlots.textContent = used + '/' + cap;
+  UI.secureItems.innerHTML = list.length
+    ? list.map(it => `<span class="secure-chip">${it.name}<i>¥${it.value}</i></span>`).join('')
+    : '<span class="secure-empty">空</span>';
+  const plan = planSecure();
+  UI.secureCard.classList.toggle('full', used >= cap);
+  const hint = UI.secureHint;
+  hint.classList.remove('can');
+  if (used >= cap) {
+    hint.textContent = '安全箱已满 · 撤离失败仍可带回';
+  } else if (plan.items.length) {
+    hint.textContent = '按 V 存入：' + plan.items.map(it => it.name).join(' + ') + '（¥' + plan.total + '）';
+    hint.classList.add('can');
+  } else {
+    hint.textContent = '搜刮后可存入物资';
+  }
 }
 
 /* ============================================================
@@ -466,6 +643,7 @@ function explode(x, y, radius, dmg, owner = 'player') {
    射击与伤害
    ============================================================ */
 function firePlayer(p = player, isLocal = true) {
+  if (p.downed) return;
   const w = currentWeaponOf(p);
   if (p.reloadTimer > 0 || p.fireCd > 0) return;
   if (w.mag <= 0) { if (isLocal) { SFX.dry(); startReload(p); } return; }
@@ -500,7 +678,7 @@ function firePlayer(p = player, isLocal = true) {
 
 function fireEnemy(e, target = nearestPlayer(e.x, e.y)) {
   const p = target;
-  const lead = e.type === 'elite' ? 0.12 : 0;
+  const lead = (e.type === 'elite' || e.type === 'boss') ? 0.12 : 0;
   const tx = p.x + (p.vx || 0) * lead, ty = p.y + (p.vy || 0) * lead;
   const base = Math.atan2(ty - e.y, tx - e.x);
   const a = base + rand(-e.def.spread, e.def.spread);
@@ -550,17 +728,35 @@ function killEnemy(e) {
   kills++;
   SFX.kill();
   hitMarker = 0.22;
+  addDecal(e.x, e.y, e.type === 'boss' ? 24 : 15, 'rgba(95,16,14,0.52)');
+  emitNoise(e.x, e.y, 300);
+  if (e.type === 'boss') { onBossKilled(e); return; }
   toast('击杀 ' + e.def.name + '  +¥' + e.def.drop, 'kill');
   if (netMode === 'host') netEvents.push({ t: 'kill', text: '击杀 ' + e.def.name + '  +¥' + e.def.drop });
-  addDecal(e.x, e.y, 15, 'rgba(95,16,14,0.52)');
   pickups.push({ x: e.x + rand(-8, 8), y: e.y + rand(-8, 8), kind: 'cash', value: e.def.drop, name: '战利品 ¥' + e.def.drop, life: 90 });
   if (Math.random() < 0.55) pickups.push({ x: e.x + rand(-14, 14), y: e.y + rand(-14, 14), kind: 'ammo', value: 30, name: '弹药 +30', life: 90 });
   if (Math.random() < 0.22) pickups.push({ x: e.x + rand(-14, 14), y: e.y + rand(-14, 14), kind: 'med', value: 1, name: '医疗包 +1', life: 90 });
-  emitNoise(e.x, e.y, 300);
+}
+
+// 大坝指挥官被击毙：全区警戒 30 秒（敌人视距/移速提升）、撤离窗口 +60 秒、掉落高价值物品与门禁卡
+function onBossKilled(e) {
+  alarm = CONFIG.bossAlarm;
+  raidTime += CONFIG.bossTimeBonus;
+  const text = '大坝指挥官已被击毙！全区警戒 ' + CONFIG.bossAlarm + ' 秒 · 撤离窗口 +' + CONFIG.bossTimeBonus + ' 秒';
+  toast(text, 'kill');
+  if (netMode === 'host') netEvents.push({ t: 'bossdown', text, alarm: CONFIG.bossAlarm });
+  pickups.push({
+    x: e.x + rand(-12, 12), y: e.y + rand(-12, 12), kind: 'item',
+    name: '指挥官密钥', item: { name: '指挥官密钥', value: 1600, size: 2 }, life: 150
+  });
+  pickups.push({ x: e.x + rand(-18, 18), y: e.y + rand(-18, 18), kind: 'key', key: 'red', name: '红色门禁卡', life: 150 });
+  pickups.push({ x: e.x + rand(-8, 8), y: e.y + rand(-8, 8), kind: 'cash', value: e.def.drop, name: '战利品 ¥' + e.def.drop, life: 150 });
+  if (Math.random() < 0.8) pickups.push({ x: e.x + rand(-14, 14), y: e.y + rand(-14, 14), kind: 'med', value: 1, name: '医疗包 +1', life: 150 });
 }
 
 function damagePlayer(dmg, target = player) {
-  if (state !== 'playing' || dmg <= 0 || !target || !target.alive) return;
+  if (state !== 'playing' || dmg <= 0 || !target || !target.alive || target.downed) return;
+  if (target.invuln > 0) return;   // 被扶起后的短暂无敌帧
   let actual = dmg;
   if (target.armor > 0) {
     const absorbed = Math.min(target.armor, actual * 0.6);
@@ -575,18 +771,87 @@ function damagePlayer(dmg, target = player) {
     if (target.healTimer > 0) { target.healTimer = 0; toast('治疗被打断！', 'warn'); }
   }
   if (target.hp <= 0) {
-    target.hp = 0; target.alive = false;
-    if (netMode === 'host') {
-      netEvents.push({ t: 'down', name: target.name });
-      toast(target.name + ' 已阵亡', 'warn');
+    target.hp = 0;
+    if (netMode === 'solo') {
+      target.alive = false;
+      endRaid(false, '在交火中阵亡，仅安全箱内物资能够带回。');
+      return;
     }
-    if (netMode === 'solo' || allPlayers().every(p => !p.alive)) {
-      endRaid(false, '在交火中阵亡，本局携带物资全部丢失。');
+    // 联机：首次归零倒地等待救援；30 秒内无人扶起则转为阵亡
+    target.downed = true;
+    target.downTimer = CONFIG.downTimer;
+    target.reviveProgress = 0;
+    target.healTimer = 0; target.reloadTimer = 0;
+    if (netMode === 'host') {
+      netEvents.push({ t: 'downed', name: target.name });
+      toast(target.name + ' 倒地！靠近按住 E 救援', 'warn');
+      if (allMembers().every(m => !isActive(m))) {
+        endRaid(false, '全队失去战斗能力，仅安全箱内物资能够带回。');
+      }
     }
   }
 }
 
+/* ---------- 倒地与救援（M4） ---------- */
+function reviveTargetFor(p) {
+  if (!p || !isActive(p)) return null;
+  let best = null, bd = CONFIG.reviveRange;
+  for (const m of allMembers()) {
+    if (m === p || (m.id && p.id && m.id === p.id)) continue;
+    if (!m.downed || (m.reviveProgress || 0) >= 1) continue;
+    const d = dist(p.x, p.y, m.x, m.y);
+    if (d < bd) { bd = d; best = m; }
+  }
+  return best;
+}
+
+function updateDowned(dt) {
+  if (netMode === 'guest') return;
+  for (const m of allMembers()) {
+    if (!m.downed) continue;
+    m.downTimer = Math.max(0, (m.downTimer || 0) - dt);
+    if (m.downTimer <= 0) {
+      m.downed = false; m.alive = false; m.hp = 0; m.reviveProgress = 0;
+      if (netMode === 'host') {
+        netEvents.push({ t: 'down', name: m.name });
+        toast(m.name + ' 未能得到救援，已阵亡', 'warn');
+        if (allMembers().every(x => !isActive(x))) {
+          endRaid(false, '全队失去战斗能力，仅安全箱内物资能够带回。');
+          return;
+        }
+      }
+    }
+  }
+}
+
+function updateRevive(dt) {
+  if (netMode === 'guest') return;
+  const actors = allPlayers();
+  const busy = new Set();
+  for (const a of actors) {
+    if (!(a.input && a.input.search)) continue;
+    const tgt = reviveTargetFor(a);
+    if (!tgt) continue;
+    busy.add(tgt);
+    tgt.reviveProgress = Math.min(1, (tgt.reviveProgress || 0) + dt / CONFIG.reviveTime);
+    if (tgt.reviveProgress >= 1) {
+      tgt.downed = false;
+      tgt.hp = Math.max(1, Math.round((tgt.maxHp || 100) * CONFIG.reviveHp));
+      tgt.downTimer = 0;
+      tgt.reviveProgress = 0;
+      tgt.invuln = CONFIG.reviveInvuln;
+      const msg = tgt.name + ' 已被扶起 · 恢复 ' + Math.round(tgt.hp) + ' 生命（' + CONFIG.reviveInvuln + ' 秒无敌）';
+      if (netMode === 'host') { netEvents.push({ t: 'revive', name: tgt.name }); toast(msg, 'loot'); }
+      if (tgt === player) SFX.loot();
+    }
+  }
+  for (const m of allMembers()) {
+    if (m.downed && !busy.has(m)) m.reviveProgress = Math.max(0, (m.reviveProgress || 0) - dt * 1.2);
+  }
+}
+
 function startReload(p = player) {
+  if (p.downed) return;
   const w = currentWeaponOf(p);
   if (p.reloadTimer > 0 || w.mag >= w.capacity || w.reserve <= 0) return;
   p.reloadTotal = w.reload * p.op.reloadMul;
@@ -610,8 +875,90 @@ function throwProjectile(kind, p = player, aimX = mouse.worldX, aimY = mouse.wor
   if (netMode === 'host') netEvents.push({ t: 'throw', kind, x: p.x, y: p.y, angle: a });
 }
 
+/* ============================================================
+   战术标记（Ping）：自动识别 敌人 / 物资 / 注意，联机广播
+   ============================================================ */
+function classifyPing(x, y) {
+  let bd = 110;
+  for (const e of enemies) {
+    if (e.dead) continue;
+    const d = dist(x, y, e.x, e.y);
+    if (d < bd) bd = d;
+  }
+  if (bd < 110) return 'enemy';
+  let ld = 84;
+  for (const c of world.lootSpots) {
+    if (c.searched) continue;
+    const d = dist(x, y, c.x, c.y);
+    if (d < ld) ld = d;
+  }
+  if (ld < 84) return 'loot';
+  return 'care';
+}
+
+function addPing(x, y, kind, by, name, pid) {
+  x = clamp(Number(x) || 0, 0, WORLD.w);
+  y = clamp(Number(y) || 0, 0, WORLD.h);
+  if (PING_KINDS.indexOf(kind) < 0) kind = classifyPing(x, y);
+  pid = pid || ('p' + (pingSeq++));
+  const exist = pings.find(q => q.pid === pid);
+  if (exist) {
+    // 房主回传的权威分类 / 坐标覆盖本地预判，不刷新剩余时间
+    exist.x = x; exist.y = y; exist.kind = kind;
+    if (by) exist.by = by;
+    if (name) exist.name = name;
+    return exist;
+  }
+  const pg = { pid, x, y, kind, by: by || '', name: name || '', life: PING_TTL, maxLife: PING_TTL };
+  pings.push(pg);
+  while (pings.length > 12) pings.shift();
+  return pg;
+}
+
+// 本地玩家打点（单人 / 房主立即生效并广播；客端本地先显示再经房主确认）
+function pingAt(x, y) {
+  if (state !== 'playing' || !player || !player.alive) return false;
+  if ((player.pingCd || 0) > 0) return false;
+  x = clamp(Number(x) || 0, 0, WORLD.w);
+  y = clamp(Number(y) || 0, 0, WORLD.h);
+  player.pingCd = PING_CD;
+  const kind = classifyPing(x, y);
+  const pid = 'p' + (pingSeq++);
+  const by = netMode === 'guest' ? (Net.id || player.id) : player.id;
+  const name = netMode === 'solo' ? '' : (player.name || '');
+  addPing(x, y, kind, by, name, pid);
+  SFX.ui();
+  if (netMode === 'host') {
+    netEvents.push({ t: 'ping', x, y, kind, by, name, pid });
+  } else if (netMode === 'guest') {
+    inputQueue.push({ a: 'ping', x: Math.round(x), y: Math.round(y), pid });
+  }
+  return true;
+}
+
+// 房主处理客端的打点请求：权威分类并广播给全队
+function handleGuestPing(p, x, y, pid) {
+  if (!p || !p.alive || (p.pingCd || 0) > 0) return;
+  p.pingCd = PING_CD;
+  x = clamp(Number(x) || 0, 0, WORLD.w);
+  y = clamp(Number(y) || 0, 0, WORLD.h);
+  const kind = classifyPing(x, y);
+  const mid = pid || ('p' + (pingSeq++));
+  addPing(x, y, kind, p.id, p.name || '', mid);
+  netEvents.push({ t: 'ping', x, y, kind, by: p.id, name: p.name || '', pid: mid });
+}
+
+function updatePings(dt) {
+  for (let i = pings.length - 1; i >= 0; i--) {
+    pings[i].life -= dt;
+    if (pings[i].life <= 0) pings.splice(i, 1);
+  }
+  if (player) player.pingCd = Math.max(0, (player.pingCd || 0) - dt);
+  for (const gp of teammates) if (gp) gp.pingCd = Math.max(0, (gp.pingCd || 0) - dt);
+}
+
 function applyAction(p, action, aimX, aimY) {
-  if (!p.alive) return;
+  if (!p.alive || p.downed) return;
   switch (action) {
     case 'reload': startReload(p); break;
     case 'grenade': throwProjectile('grenade', p, aimX, aimY); break;
@@ -625,6 +972,7 @@ function applyAction(p, action, aimX, aimY) {
     case 'w1': if (p.active !== 'primary') { p.active = 'primary'; p.reloadTimer = 0; } break;
     case 'w2': if (p.active !== 'secondary') { p.active = 'secondary'; p.reloadTimer = 0; } break;
     case 'flash': p.flashlight = !p.flashlight; break;
+    case 'secure': secureBest(p); break;
   }
 }
 
@@ -646,10 +994,25 @@ function localInput() {
 
 function stepPlayer(p, input, dt, isLocal, allowFire) {
   if (!p || !p.alive) return;
+  if (p.invuln > 0) p.invuln = Math.max(0, p.invuln - dt);
   p.fireCd = Math.max(0, p.fireCd - dt);
   p.recoil = Math.max(0, p.recoil - dt * 0.22);
   p.damageFlash = Math.max(0, p.damageFlash - dt * 2.5);
   p.angle = input.aim;
+  // 倒地状态：只能缓慢爬行，无法开火 / 换弹 / 治疗 / 搜刮
+  if (p.downed) {
+    p.crouching = false; p.ads = false; p.sprinting = false;
+    const clen = Math.hypot(input.mx || 0, input.my || 0);
+    p.moving = clen > 0;
+    p.vx = 0; p.vy = 0;
+    if (clen > 0) {
+      const crawl = 46 * p.op.speedMul;
+      p.vx = input.mx / clen * crawl; p.vy = input.my / clen * crawl;
+      p.x += p.vx * dt; p.y += p.vy * dt;
+      resolveCircleWalls(p, world.walls);
+    }
+    return;
+  }
   p.crouching = !!input.crouch;
   p.ads = !!input.ads;
   const len = Math.hypot(input.mx || 0, input.my || 0);
@@ -710,8 +1073,10 @@ function update(dt) {
 
   const p = player;
   if (hitMarker > 0) hitMarker -= dt;
+  if (alarm > 0) alarm = Math.max(0, alarm - dt);
   const input = localInput();
   player.input = input;
+  updatePings(dt);
 
   if (netMode === 'guest') {
     // 客端仅做本地移动预测，权威状态由房主快照覆盖
@@ -731,11 +1096,22 @@ function update(dt) {
       for (const gp of teammates) {
         if (gp.actions && gp.actions.length) {
           const acts = gp.actions.splice(0);
-          for (const a of acts) applyAction(gp, a, gp.input.aimX !== undefined ? gp.input.aimX : gp.x + Math.cos(gp.angle) * 200, gp.input.aimY !== undefined ? gp.input.aimY : gp.y + Math.sin(gp.angle) * 200);
+          for (const a of acts) {
+            if (a && typeof a === 'object') {
+              if (a.a === 'ping') handleGuestPing(gp, a.x, a.y, a.pid);
+              continue;
+            }
+            applyAction(gp, a, gp.input.aimX !== undefined ? gp.input.aimX : gp.x + Math.cos(gp.angle) * 200, gp.input.aimY !== undefined ? gp.input.aimY : gp.y + Math.sin(gp.angle) * 200);
+          }
         }
         stepPlayer(gp, gp.input, dt, false, true);
       }
     }
+    // 门禁 / 倒地救援（房主与单人；单人不会进入倒地状态）
+    updateDoors(dt);
+    updateDowned(dt);
+    if (state !== 'playing') return;
+    updateRevive(dt);
   }
 
   // 子弹
@@ -744,10 +1120,10 @@ function update(dt) {
     const nx = b.x + b.vx * dt, ny = b.y + b.vy * dt;
     b.life -= dt;
     let remove = b.life <= 0;
-    // 墙体
+    // 墙体（已打开的门禁不阻挡子弹）
     if (!remove) {
       for (const w of world.walls) {
-        if (!w.dead && segmentRectIntersect(b.x, b.y, nx, ny, w)) {
+        if (wallBlocks(w) && segmentRectIntersect(b.x, b.y, nx, ny, w)) {
           spawnImpact(nx, ny, '#d8d0b0');
           addDecal(nx, ny, 3, 'rgba(10,10,10,0.4)');
           remove = true; break;
@@ -797,7 +1173,7 @@ function update(dt) {
     let bounce = false;
     const test = { x: nx, y: ny, r: 7 };
     for (const w of world.walls) {
-      if (!w.dead && circleRectCollide(nx, ny, 7, w)) { bounce = true; break; }
+      if (wallBlocks(w) && circleRectCollide(nx, ny, 7, w)) { bounce = true; break; }
     }
     if (bounce) { pr.vx *= -0.45; pr.vy *= -0.45; }
     else { pr.x = nx; pr.y = ny; }
@@ -890,6 +1266,7 @@ function segmentCircleIntersect(x1, y1, x2, y2, cx, cy, r) {
 }
 
 function updateEnemies(dt) {
+  const alertMul = alarm > 0 ? 1.15 : 1;   // 全区警戒：视距 +15%
   for (const e of enemies) {
     if (e.dead) continue;
     const p = nearestPlayer(e.x, e.y);
@@ -901,7 +1278,7 @@ function updateEnemies(dt) {
     if (e.strafeTimer <= 0) { e.strafeDir *= -1; e.strafeTimer = rand(0.8, 2.1); }
 
     const d = dist(e.x, e.y, p.x, p.y);
-    const sight = e.def.sight * (p.crouching ? 0.78 : 1) * (p.sprinting ? 1.15 : 1);
+    const sight = e.def.sight * alertMul * (p.crouching ? 0.78 : 1) * (p.sprinting ? 1.15 : 1);
     const canSee = d < sight && !losBlocked(e.x, e.y, p.x, p.y);
     if (canSee) {
       if (e.state !== 'combat') e.state = 'combat';
@@ -919,7 +1296,7 @@ function updateEnemies(dt) {
     if (e.state === 'combat' && canSee) {
       const aimTarget = Math.atan2(p.y - e.y, p.x - e.x);
       e.angle += angleDiff(e.angle, aimTarget) * Math.min(1, dt * 7);
-      const optimal = e.type === 'sniper' ? 520 : (e.type === 'elite' ? 340 : 240);
+      const optimal = e.type === 'sniper' ? 520 : (e.type === 'boss' ? 300 : (e.type === 'elite' ? 340 : 240));
       if (d > optimal * 1.15) { vx = Math.cos(aimTarget); vy = Math.sin(aimTarget); }
       else if (d < optimal * 0.55 && e.type !== 'sniper') { vx = -Math.cos(aimTarget); vy = -Math.sin(aimTarget); }
       else { vx = -Math.sin(aimTarget) * e.strafeDir; vy = Math.cos(aimTarget) * e.strafeDir; }
@@ -961,7 +1338,7 @@ function updateEnemies(dt) {
     }
     const vl = Math.hypot(vx, vy);
     if (vl > 0.01) {
-      const spd = e.def.speed * (e.state === 'combat' ? 1.05 : 0.8);
+      const spd = e.def.speed * (e.state === 'combat' ? 1.05 : 0.8) * (alarm > 0 ? 1.12 : 1);
       e.x += vx / vl * spd * dt;
       e.y += vy / vl * spd * dt;
       resolveCircleWalls(e, world.walls);
@@ -969,13 +1346,132 @@ function updateEnemies(dt) {
   }
 }
 
+/* ---------- 门禁与密室（M5） ---------- */
+function keyName(k) { return k === 'red' ? '红色门禁卡' : '蓝色门禁卡'; }
+function doorName(w) { return w.lock === 'red' ? '红色门禁' : '蓝色门禁'; }
+function lockedDoors() { return world.walls.filter(w => w.lock); }
+function nearestLockedDoor(p) {
+  if (!p) return null;
+  let best = null, bd = 84;
+  for (const w of world.walls) {
+    if (!w.lock || w.open) continue;
+    const cx = w.x + w.w / 2, cy = w.y + w.h / 2;
+    const d = dist(p.x, p.y, cx, cy);
+    if (d < bd) { bd = d; best = w; }
+  }
+  return best;
+}
+function openDoor(w, p) {
+  if (!w || !w.lock || w.open) return false;
+  if ((keyCards[w.lock] || 0) <= 0) return false;
+  keyCards[w.lock]--;
+  w.open = true;
+  const msg = (p && p !== player ? p.name + ' ' : '') + '使用' + keyName(w.lock) + '打开了' + (w.name || doorName(w));
+  toast(msg, 'loot');
+  if (p === player || !p) SFX.ui();
+  for (let i = 0; i < 16; i++) {
+    const a = rand(0, Math.PI * 2), s = rand(30, 140);
+    addParticle(w.x + w.w / 2, w.y + w.h / 2, Math.cos(a) * s, Math.sin(a) * s, rand(0.2, 0.5), rand(2, 4), '#e6d2a0');
+  }
+  if (netMode === 'host') netEvents.push({ t: 'door', x: w.x + w.w / 2, y: w.y + w.h / 2, lock: w.lock, text: msg });
+  return true;
+}
+// 结算玩家靠近倒地队友 / 锁门时的交互提示（返回 true 表示已占用交互框）
+function updatePlayerPrompt() {
+  const p = player;
+  if (!isActive(p)) {
+    if (p && (p.downed || !p.alive)) UI.interactBox.classList.add('hidden');
+    return true;
+  }
+  if (UI.interactKey) UI.interactKey.innerHTML = '按住 <kbd>E</kbd> 搜刮';
+  const tgt = reviveTargetFor(p);
+  if (tgt) {
+    UI.interactBox.classList.remove('hidden');
+    UI.interactTitle.textContent = '扶起 ' + (tgt.name || '队友');
+    UI.interactFill.style.width = Math.min(100, (tgt.reviveProgress || 0) * 100) + '%';
+    if (UI.interactKey) UI.interactKey.innerHTML = (p.input && p.input.search) ? '正在扶起…' : '按住 <kbd>E</kbd> 扶起队友';
+    return true;
+  }
+  const door = nearestLockedDoor(p);
+  if (door) {
+    const has = (keyCards[door.lock] || 0) > 0;
+    UI.interactBox.classList.remove('hidden');
+    UI.interactTitle.textContent = (door.name || doorName(door)) + (has ? ' · 可开启' : ' · 需要' + keyName(door.lock));
+    UI.interactFill.style.width = has ? '100%' : '0%';
+    if (UI.interactKey) UI.interactKey.innerHTML = has ? '按 <kbd>E</kbd> 使用门禁卡' : '缺少' + keyName(door.lock);
+    return true;
+  }
+  return false;
+}
+function updateDoors(dt) {
+  if (netMode === 'guest') return;
+  for (const m of allPlayers()) {
+    if (!(m.input && m.input.search)) continue;
+    const door = nearestLockedDoor(m);
+    if (door && (keyCards[door.lock] || 0) > 0) openDoor(door, m);
+  }
+}
+
+/* ---------- 安全箱（M2）：撤离失败时仅安全箱内物资入账 ---------- */
+function itemSize(it) {
+  const raw = it && typeof it.size === 'number' ? it.size : 1;
+  return clamp(Math.floor(raw) || 1, 1, CONFIG.secureSlots);
+}
+function secureUsed() {
+  let used = 0;
+  for (const it of lootItems) if (it && it.secured) used += itemSize(it);
+  return used;
+}
+function secureList() { return lootItems.filter(it => it && it.secured); }
+function secureRemaining() { return Math.max(0, CONFIG.secureSlots - secureUsed()); }
+// 计算本次按 V 会存入的物品：在剩余格数内使总价值最高（2 格容量下即「最优单件大件」对比「两件小件」）
+function planSecure() {
+  const rem = secureRemaining();
+  if (rem <= 0) return { items: [], total: 0 };
+  const pool = lootItems.filter(it => it && !it.secured && itemSize(it) <= rem);
+  const ones = pool.filter(it => itemSize(it) === 1).sort((a, b) => b.value - a.value);
+  const bigs = pool.filter(it => itemSize(it) >= 2).sort((a, b) => b.value - a.value);
+  const pair = ones.slice(0, rem);
+  const pairTotal = pair.reduce((s, it) => s + it.value, 0);
+  const big = bigs[0] || null;
+  const bigTotal = big ? big.value : 0;
+  if (big && bigTotal > pairTotal) return { items: [big], total: bigTotal };
+  return { items: pair, total: pairTotal };
+}
+function secureBest(p = player) {
+  const plan = planSecure();
+  const isMe = p === player;
+  if (!plan.items.length) {
+    const msg = secureRemaining() <= 0 ? '安全箱已满（' + CONFIG.secureSlots + '/' + CONFIG.secureSlots + '）' : '背包中没有可存入安全箱的物资';
+    if (isMe) toast(msg, 'warn');
+    else if (netMode === 'host') netEvents.push({ t: 'toast', text: msg, kind: 'warn' });
+    return 0;
+  }
+  for (const it of plan.items) { it.secured = true; it.slot = 'safe'; }
+  const names = plan.items.map(it => it.name + ' ¥' + it.value).join(' + ');
+  const msg = '安全箱存入：' + names + '（' + secureUsed() + '/' + CONFIG.secureSlots + '）';
+  if (isMe) { toast(msg, 'loot'); SFX.loot(); }
+  if (netMode === 'host') netEvents.push({ t: 'toast', text: msg, kind: 'loot' });
+  return plan.total;
+}
+
 function completeLoot(c, p) {
   c.searched = true;
   boxesSearched++;
   const items = rollLoot(c.type);
   let sum = 0;
+  const cards = [];
   for (const it of items) {
+    // 门禁卡不占背包价值，直接计入队伍门禁卡库存
+    if (it.key) {
+      keyCards[it.key] = (keyCards[it.key] || 0) + 1;
+      cards.push(it.name);
+      continue;
+    }
     it.value = Math.round(it.value * DIFFICULTIES.find(d => d.id === sel.difficulty).rewardMul);
+    it.size = itemSize(it);
+    it.secured = false;
+    it.slot = 'bag';
     lootItems.push(it);
     sum += it.value;
     if (it.ammo) currentWeaponOf(p).reserve += it.ammo;
@@ -985,7 +1481,9 @@ function completeLoot(c, p) {
   }
   lootValue += sum;
   SFX.loot();
-  const msg = c.cfg.name + ' 搜刮完成 +¥' + sum;
+  let msg = c.cfg.name + ' 搜刮完成 +¥' + sum;
+  if (cards.length) msg += ' · 获得' + cards.join('、');
+  if (planSecure().items.length) msg += ' · 按 V 存入安全箱';
   toast(msg, 'loot');
   if (netMode === 'host') netEvents.push({ t: 'toast', text: msg, kind: 'loot' });
   if (c.cfg.alert) {
@@ -1008,8 +1506,10 @@ function nearestLoot(p) {
 function updateLoot(dt) {
   const active = allPlayers();
   const searchingBoxes = new Set();
+  // 正在救援队友或站在锁门前的玩家不参与搜刮
+  const busy = p => !!reviveTargetFor(p) || !!nearestLockedDoor(p);
   for (const p of active) {
-    if (p.input && p.input.search && p.healTimer <= 0) {
+    if (p.input && p.input.search && p.healTimer <= 0 && !busy(p)) {
       const target = nearestLoot(p);
       if (target) searchingBoxes.add(target);
     }
@@ -1017,7 +1517,7 @@ function updateLoot(dt) {
   for (const p of active) {
     const near = nearestLoot(p);
     const search = p.input && p.input.search;
-    if (near && search && p.healTimer <= 0) {
+    if (near && search && p.healTimer <= 0 && !busy(p)) {
       if (searchingBoxes.has(near) && near.progress < 1) near.progress += dt * p.op.searchMul / near.cfg.time;
       if (p === player) {
         UI.interactBox.classList.remove('hidden');
@@ -1036,17 +1536,19 @@ function updateLoot(dt) {
   for (const c of world.lootSpots) {
     if (!c.searched && c.progress > 0 && !searchingBoxes.has(c)) c.progress = Math.max(0, c.progress - dt * 0.35);
   }
+  updatePlayerPrompt();
 }
 
 function updateLootGuest(dt) {
   const p = player;
+  if (updatePlayerPrompt()) return;
   let near = null, best = CONFIG.interactRange;
   for (const c of world.lootSpots) {
     if (c.searched) continue;
     const d = dist(p.x, p.y, c.x, c.y);
     if (d < best) { best = d; near = c; }
   }
-  if (near && p.alive) {
+  if (near && isActive(p)) {
     UI.interactBox.classList.remove('hidden');
     UI.interactTitle.textContent = keys.KeyE ? '搜索 ' + near.cfg.name : '按住 E 搜索 ' + near.cfg.name;
     UI.interactFill.style.width = (near.progress * 100) + '%';
@@ -1058,9 +1560,33 @@ function updatePickups(dt) {
     for (let i = pickups.length - 1; i >= 0; i--) {
       const it = pickups[i];
       if (dist(p.x, p.y, it.x, it.y) < CONFIG.pickupRange) {
-        if (it.kind === 'cash') { lootValue += it.value; if (p === player) toast('拾取 ' + it.name, 'loot'); }
-        else if (it.kind === 'ammo') { currentWeaponOf(p).reserve += it.value; if (p === player) toast('拾取 ' + it.name); }
-        else if (it.kind === 'med') { p.medkits += 1; if (p === player) toast('拾取 ' + it.name); }
+        if (it.kind === 'cash') {
+          lootValue += it.value;
+          if (p === player) toast('拾取 ' + it.name, 'loot');
+          if (netMode === 'host') netEvents.push({ t: 'toast', text: (p.name || '干员') + ' 拾取 ' + it.name, kind: 'loot' });
+        } else if (it.kind === 'ammo') {
+          currentWeaponOf(p).reserve += it.value;
+          if (p === player) toast('拾取 ' + it.name);
+          if (netMode === 'host') netEvents.push({ t: 'toast', text: (p.name || '干员') + ' 拾取 ' + it.name, kind: '' });
+        } else if (it.kind === 'med') {
+          p.medkits += 1;
+          if (p === player) toast('拾取 ' + it.name);
+          if (netMode === 'host') netEvents.push({ t: 'toast', text: (p.name || '干员') + ' 拾取 ' + it.name, kind: '' });
+        } else if (it.kind === 'item' && it.item) {
+          const c = Object.assign({ size: 1, secured: false, slot: 'bag' }, it.item);
+          c.size = itemSize(c);
+          c.value = Math.round((Number(c.value) || 0) * DIFFICULTIES.find(d => d.id === sel.difficulty).rewardMul);
+          lootItems.push(c);
+          lootValue += c.value;
+          const msg = '拾取 ' + c.name + ' +¥' + c.value;
+          if (p === player) toast(msg, 'loot');
+          if (netMode === 'host') netEvents.push({ t: 'toast', text: (p.name || '干员') + ' ' + msg, kind: 'loot' });
+        } else if (it.kind === 'key') {
+          keyCards[it.key] = (keyCards[it.key] || 0) + 1;
+          const msg = '获得 ' + it.name + ' · 可开启对应门禁密室';
+          if (p === player) toast(msg, 'loot');
+          if (netMode === 'host') netEvents.push({ t: 'toast', text: (p.name || '干员') + ' 获得 ' + it.name, kind: 'loot' });
+        }
         if (p === player) SFX.loot();
         pickups.splice(i, 1);
       }
@@ -1075,9 +1601,12 @@ function updatePickups(dt) {
 function updateExtraction(dt) {
   const alive = allPlayers();
   let inside = null;
-  for (const cfg of [CONFIG.extractA, CONFIG.extractB]) {
-    if (elapsed < cfg.openAt) continue;
-    if (dist(player.x, player.y, cfg.x, cfg.y) < cfg.r) { inside = cfg; break; }
+  // 倒地成员无法撤离：必须被队友扶起后全队存活成员一起进入撤离区
+  if (isActive(player)) {
+    for (const cfg of [CONFIG.extractA, CONFIG.extractB]) {
+      if (elapsed < cfg.openAt) continue;
+      if (dist(player.x, player.y, cfg.x, cfg.y) < cfg.r) { inside = cfg; break; }
+    }
   }
   const allInside = inside && alive.length > 0 && alive.every(tp => dist(tp.x, tp.y, inside.x, inside.y) < inside.r);
   if (inside && allInside) {
@@ -1147,10 +1676,17 @@ function sendSnapshot() {
     active: tp.active, grenades: tp.grenades, smokes: tp.smokes, medkits: tp.medkits,
     flashlight: tp.flashlight, crouching: tp.crouching, sprinting: tp.sprinting,
     ads: tp.ads, healTimer: tp.healTimer, reloadTimer: tp.reloadTimer, reloadTotal: tp.reloadTotal,
-    alive: tp.alive
+    alive: tp.alive, downed: !!tp.downed, downTimer: tp.downTimer || 0,
+    reviveProgress: tp.reviveProgress || 0, invuln: tp.invuln || 0
   }));
+  // 安全箱内物资始终随快照下发，避免物品截断导致客端安全箱显示不同步
+  const sendItems = lootItems.slice(-40);
+  for (const it of lootItems) if (it && it.secured && sendItems.indexOf(it) < 0) sendItems.unshift(it);
   Net.sendSnap({
-    elapsed, raidTime, kills, boxes: boxesSearched, loot: Math.round(lootValue), items: lootItems.slice(-40),
+    elapsed, raidTime, kills, boxes: boxesSearched, lootTotal: Math.round(lootValue), items: sendItems,
+    keys: { red: keyCards.red, blue: keyCards.blue },
+    doors: lockedDoors().map(w => w.open ? 1 : 0),
+    alarm: Math.round(alarm * 10) / 10,
     extract: {
       zone: extractZone ? { x: extractZone.x, y: extractZone.y, r: extractZone.r, name: extractZone.name } : null,
       progress: extractProgress
@@ -1178,15 +1714,33 @@ function applySnapshot(msg) {
   raidTime = msg.raidTime !== undefined ? msg.raidTime : raidTime;
   kills = msg.kills || 0;
   boxesSearched = msg.boxes || 0;
-  lootValue = msg.loot || 0;
+  // loot 为容器状态数组；物资总价使用独立字段 lootTotal（兼容旧字段名）
+  const lootNum = typeof msg.lootTotal === 'number' ? msg.lootTotal : (typeof msg.loot === 'number' ? msg.loot : lootValue);
+  lootValue = lootNum || 0;
   lootItems = msg.items || [];
   extractZone = msg.extract && msg.extract.zone ? msg.extract.zone : null;
   extractProgress = msg.extract ? msg.extract.progress : 0;
 
-  if (msg.loot) msg.loot.forEach((v, i) => {
+  if (Array.isArray(msg.loot)) msg.loot.forEach((v, i) => {
     const c = world.lootSpots[i];
     if (c) { c.searched = !!v[0]; c.progress = v[1] || 0; }
   });
+  // 门禁卡 / 密室门 / 全区警戒（M5）
+  if (msg.keys) {
+    keyCards = {
+      red: Math.max(0, Math.floor(Number(msg.keys.red) || 0)),
+      blue: Math.max(0, Math.floor(Number(msg.keys.blue) || 0))
+    };
+  }
+  if (Array.isArray(msg.doors)) {
+    let di = 0;
+    for (const w of world.walls) {
+      if (!w.lock) continue;
+      w.open = di < msg.doors.length ? !!msg.doors[di] : w.open;
+      di++;
+    }
+  }
+  alarm = typeof msg.alarm === 'number' ? Math.max(0, msg.alarm) : 0;
   if (msg.barrels) msg.barrels.forEach((v, i) => { if (world.barrels[i]) world.barrels[i].dead = !!v; });
   smokes = (msg.smokes || []).map(s => Object.assign({}, s));
   pickups = (msg.pickups || []).map(it => Object.assign({ life: 90 }, it));
@@ -1206,6 +1760,10 @@ function applySnapshot(msg) {
     else { player.x = lerp(player.x, own.x, 0.35); player.y = lerp(player.y, own.y, 0.35); }
     player.vx = own.vx || 0; player.vy = own.vy || 0;
     player.alive = !!own.alive;
+    player.downed = !!own.downed;
+    player.downTimer = own.downTimer || 0;
+    player.reviveProgress = own.reviveProgress || 0;
+    player.invuln = own.invuln || 0;
     player.hp = own.hp; player.maxHp = own.maxHp; player.armor = own.armor; player.maxArmor = own.maxArmor;
     player.stamina = own.stamina;
     player.op = OPERATORS.find(o => o.id === own.opId) || player.op;
@@ -1238,6 +1796,22 @@ function handleEvents(evs) {
       case 'kill': SFX.kill(); toast(ev.text, 'kill'); break;
       case 'toast': toast(ev.text, ev.kind || ''); break;
       case 'down': toast(ev.name + ' 已阵亡', 'warn'); break;
+      case 'downed': toast(ev.name + ' 倒地！靠近按住 E 救援', 'warn'); break;
+      case 'revive': toast(ev.name + ' 已被扶起', 'loot'); SFX.loot(); break;
+      case 'door': toast(ev.text, 'loot'); SFX.ui(); break;
+      case 'bossdown':
+        toast(ev.text, 'kill');
+        SFX.kill();
+        if (typeof ev.alarm === 'number') alarm = ev.alarm;
+        cam.shake = Math.max(cam.shake, 10);
+        break;
+      case 'ping': {
+        const isOwn = ev.by === Net.id;
+        const existed = pings.some(q => q.pid === ev.pid);
+        addPing(ev.x, ev.y, ev.kind, ev.by, ev.name, ev.pid);
+        if (!existed && !isOwn) SFX.ui();
+        break;
+      }
       case 'smoke': SFX.smoke(); toast(ev.text); break;
       case 'explode':
         SFX.explosion();
@@ -1324,8 +1898,41 @@ function prerenderMap() {
     g.textAlign = 'left';
   });
 
-  // 墙体与掩体
-  for (const w of world.walls) drawWall(g, w);
+  // 墙体与掩体（门禁为动态绘制，不写入静态底图）
+  for (const w of world.walls) {
+    if (w.lock) continue;
+    drawWall(g, w);
+  }
+}
+
+// 动态绘制门禁（关闭时为带警示条的门板，开启后仅保留虚框）
+function drawDoors(g) {
+  for (const w of world.walls) {
+    if (!w.lock) continue;
+    const col = w.lock === 'red' ? '#e25649' : '#5aa9e6';
+    if (w.open) {
+      g.save();
+      g.strokeStyle = 'rgba(120,210,170,0.55)'; g.lineWidth = 2; g.setLineDash([6, 5]);
+      g.strokeRect(w.x + 1, w.y + 1, w.w - 2, w.h - 2);
+      g.setLineDash([]);
+      g.restore();
+      continue;
+    }
+    g.save();
+    g.shadowColor = 'rgba(0,0,0,0.5)'; g.shadowBlur = 8;
+    g.fillStyle = '#3a4448'; g.fillRect(w.x, w.y, w.w, w.h);
+    g.shadowColor = 'transparent';
+    g.globalAlpha = 0.85; g.fillStyle = col;
+    for (let i = 0; i < 4; i++) g.fillRect(w.x + 6 + i * 16, w.y + 3, 8, w.h - 6);
+    g.globalAlpha = 1;
+    g.strokeStyle = col; g.lineWidth = 2; g.strokeRect(w.x + 1, w.y + 1, w.w - 2, w.h - 2);
+    g.fillStyle = col;
+    g.beginPath(); g.arc(w.x + w.w / 2, w.y + w.h / 2, 4, 0, Math.PI * 2); g.fill();
+    g.restore();
+    g.fillStyle = col; g.font = 'bold 11px sans-serif'; g.textAlign = 'center';
+    g.fillText((w.lock === 'red' ? '红卡门禁' : '蓝卡门禁'), w.x + w.w / 2, w.y - 8);
+    g.textAlign = 'left';
+  }
 }
 
 function drawWall(g, w) {
@@ -1413,6 +2020,9 @@ function render() {
 
   ctx.drawImage(bgCanvas, sx, sy, sw, sh, sx, sy, sw, sh);
 
+  // 门禁（动态：开启后不阻挡）
+  drawDoors(ctx);
+
   // 地面痕迹
   for (const d of decals) {
     ctx.fillStyle = d.color;
@@ -1490,11 +2100,20 @@ function render() {
   for (const it of pickups) {
     ctx.save();
     ctx.translate(it.x, it.y);
-    ctx.fillStyle = it.kind === 'cash' ? '#e6b35a' : (it.kind === 'med' ? '#4dd29a' : '#78b8d8');
+    const pkCol = it.kind === 'cash' ? '#e6b35a'
+      : it.kind === 'med' ? '#4dd29a'
+      : it.kind === 'key' ? '#ff6f61'
+      : it.kind === 'item' ? '#c99bff'
+      : '#78b8d8';
+    ctx.fillStyle = pkCol;
     ctx.globalAlpha = 0.7 + Math.sin(t * 5) * 0.25;
-    ctx.beginPath(); ctx.arc(0, 0, 6, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(0, 0, it.kind === 'item' || it.kind === 'key' ? 8 : 6, 0, Math.PI * 2); ctx.fill();
     ctx.globalAlpha = 1;
     ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 1; ctx.stroke();
+    if (it.kind === 'key' || it.kind === 'item') {
+      ctx.strokeStyle = 'rgba(255,255,255,0.75)'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(0, 0, 13, 0, Math.PI * 2); ctx.stroke();
+    }
     ctx.restore();
   }
 
@@ -1539,10 +2158,20 @@ function render() {
     ctx.fillRect(6, -2.5, 22, 5);
     ctx.restore();
 
+    // Boss 外圈与名号
+    if (e.type === 'boss') {
+      ctx.strokeStyle = 'rgba(240,180,90,0.75)'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(e.x, e.y, e.r + 8, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = '#f0b45a'; ctx.font = 'bold 12px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('大坝指挥官', e.x, e.y - e.r - 22);
+      ctx.textAlign = 'left';
+    }
     // 血条与状态
-    if (e.hp < e.def.hp || e.state === 'combat') {
-      ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(e.x - 16, e.y - e.r - 12, 32, 4);
-      ctx.fillStyle = '#e25649'; ctx.fillRect(e.x - 16, e.y - e.r - 12, 32 * clamp(e.hp / e.def.hp, 0, 1), 4);
+    if (e.hp < e.def.hp || e.state === 'combat' || e.type === 'boss') {
+      const bw = e.type === 'boss' ? 52 : 32;
+      ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(e.x - bw / 2, e.y - e.r - 12, bw, 4);
+      ctx.fillStyle = e.type === 'boss' ? '#f0b45a' : '#e25649';
+      ctx.fillRect(e.x - bw / 2, e.y - e.r - 12, bw * clamp(e.hp / e.def.hp, 0, 1), 4);
     }
     if (e.state === 'suspicious' || (e.state === 'combat' && e.spotted > 0)) {
       ctx.fillStyle = e.state === 'combat' ? '#e25649' : '#e6b35a';
@@ -1584,9 +2213,46 @@ function render() {
   }
   ctx.restore();
 
+  // 倒地玩家：红色脉冲圈与提示
+  if (p.downed) {
+    const pulse = 0.55 + Math.sin(t * 6) * 0.35;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(226,86,73,' + pulse + ')'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(p.x, p.y, 30 + Math.sin(t * 4) * 4, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = '#ffb0a6'; ctx.font = 'bold 13px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('倒地 ' + Math.ceil(p.downTimer || 0) + 's', p.x, p.y - 38);
+    ctx.textAlign = 'left';
+    ctx.restore();
+  }
+
   // 联机队友
   for (const tm of teammates) {
     if (!tm || tm.alive === false) continue;
+    if (tm.downed) {
+      const pulse = 0.55 + Math.sin(t * 6) * 0.35;
+      ctx.save();
+      ctx.globalAlpha = 0.85;
+      ctx.fillStyle = '#5a2a26';
+      ctx.beginPath(); ctx.arc(tm.x, tm.y, CONFIG.playerRadius, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#e25649'; ctx.lineWidth = 2; ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = 'rgba(226,86,73,' + pulse + ')'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(tm.x, tm.y, 28 + Math.sin(t * 4) * 3, 0, Math.PI * 2); ctx.stroke();
+      // 倒地剩余时间条
+      const left = clamp((tm.downTimer || 0) / CONFIG.downTimer, 0, 1);
+      ctx.fillStyle = 'rgba(0,0,0,0.65)'; ctx.fillRect(tm.x - 20, tm.y - 34, 40, 5);
+      ctx.fillStyle = '#e25649'; ctx.fillRect(tm.x - 20, tm.y - 34, 40 * left, 5);
+      // 救援进度
+      if ((tm.reviveProgress || 0) > 0) {
+        ctx.fillStyle = 'rgba(0,0,0,0.65)'; ctx.fillRect(tm.x - 20, tm.y + 26, 40, 5);
+        ctx.fillStyle = '#4dd29a'; ctx.fillRect(tm.x - 20, tm.y + 26, 40 * clamp(tm.reviveProgress, 0, 1), 5);
+      }
+      ctx.fillStyle = '#ffb0a6'; ctx.font = 'bold 11px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText((tm.name || '队友') + ' 倒地 ' + Math.ceil(tm.downTimer || 0) + 's', tm.x, tm.y - 40);
+      ctx.textAlign = 'left';
+      ctx.restore();
+      continue;
+    }
     const tw = tm.active === 'secondary' ? PISTOL : (WEAPONS[tm.weaponId] || (tm.primary ? tm.primary : WEAPONS.m4a1));
     ctx.save();
     ctx.translate(tm.x, tm.y);
@@ -1650,6 +2316,9 @@ function render() {
   }
   ctx.globalAlpha = 1;
 
+  // 战术标记
+  drawPings(ctx);
+
   // 战区暗角光照
   const light = ctx.createRadialGradient(p.x, p.y, 120, p.x, p.y, 640);
   light.addColorStop(0, 'rgba(0,0,0,0)');
@@ -1687,6 +2356,74 @@ function render() {
 }
 
 /* ============================================================
+   战术标记绘制（世界层 / 小地图与战术地图）
+   ============================================================ */
+function drawPings(g) {
+  if (!pings.length) return;
+  for (const pg of pings) {
+    const st = PING_STYLE[pg.kind] || PING_STYLE.care;
+    const age = pg.maxLife - pg.life;
+    const fade = clamp(pg.life / 0.55, 0, 1);
+    const intro = clamp(age / 0.22, 0, 1);
+    const pulse = (age % 0.9) / 0.9;
+    g.save();
+    // 扩散波纹
+    g.strokeStyle = st.color;
+    g.lineWidth = 2.5;
+    g.globalAlpha = fade * (1 - pulse) * 0.8;
+    g.beginPath(); g.arc(pg.x, pg.y, 14 + pulse * 42, 0, Math.PI * 2); g.stroke();
+    g.globalAlpha = fade;
+    // 固定细环
+    g.lineWidth = 1.5;
+    g.beginPath(); g.arc(pg.x, pg.y, 17, 0, Math.PI * 2); g.stroke();
+    // 中心菱形
+    const s = Math.max(0.5, 6 * intro);
+    g.fillStyle = st.color;
+    g.beginPath();
+    g.moveTo(pg.x, pg.y - s * 1.5); g.lineTo(pg.x + s, pg.y); g.lineTo(pg.x, pg.y + s * 1.5); g.lineTo(pg.x - s, pg.y);
+    g.closePath(); g.fill();
+    // 顶部指针
+    const ty = pg.y - 30 - (1 - intro) * 10;
+    g.beginPath(); g.moveTo(pg.x, ty + 9); g.lineTo(pg.x - 6, ty); g.lineTo(pg.x + 6, ty); g.closePath(); g.fill();
+    // 标签
+    const label = st.label + (pg.name ? ' · ' + pg.name : '');
+    g.font = 'bold 12px sans-serif';
+    g.textAlign = 'center';
+    const tw = (g.measureText ? g.measureText(label).width : label.length * 12) + 14;
+    const lx = clamp(pg.x - tw / 2, 4, Math.max(4, WORLD.w - tw - 4));
+    const ly = ty - 24;
+    g.fillStyle = 'rgba(8,14,14,0.78)';
+    g.beginPath();
+    if (g.roundRect) g.roundRect(lx, ly, tw, 18, 5); else g.rect(lx, ly, tw, 18);
+    g.fill();
+    g.strokeStyle = st.color; g.lineWidth = 1; g.stroke();
+    g.fillStyle = st.color;
+    g.fillText(label, lx + tw / 2, ly + 13);
+    g.textAlign = 'left';
+    g.restore();
+  }
+}
+
+function drawMapPings(g, sx, sy, detailed) {
+  if (!pings.length) return;
+  for (const pg of pings) {
+    const st = PING_STYLE[pg.kind] || PING_STYLE.care;
+    const age = pg.maxLife - pg.life;
+    const fade = clamp(pg.life / 0.55, 0, 1);
+    const pulse = (age % 0.9) / 0.9;
+    const px = pg.x * sx, py = pg.y * sy;
+    g.save();
+    g.globalAlpha = fade;
+    g.strokeStyle = st.color;
+    g.lineWidth = detailed ? 2 : 1.2;
+    g.beginPath(); g.arc(px, py, (detailed ? 6 : 4) + pulse * (detailed ? 13 : 7), 0, Math.PI * 2); g.stroke();
+    g.fillStyle = st.color;
+    g.beginPath(); g.arc(px, py, detailed ? 3.5 : 2.2, 0, Math.PI * 2); g.fill();
+    g.restore();
+  }
+}
+
+/* ============================================================
    小地图 / 战术地图
    ============================================================ */
 function drawMapTo(g, w, h, detailed) {
@@ -1702,7 +2439,10 @@ function drawMapTo(g, w, h, detailed) {
     }
   }
   for (const wall of world.walls) {
-    g.fillStyle = wall.type === 'container' ? '#5b6a58' : (wall.type === 'vehicle' ? '#4e5c60' : '#3a484a');
+    if (wall.lock && wall.open) continue;   // 已开启的门禁不再显示
+    g.fillStyle = wall.lock
+      ? (wall.lock === 'red' ? '#e25649' : '#5aa9e6')
+      : (wall.type === 'container' ? '#5b6a58' : (wall.type === 'vehicle' ? '#4e5c60' : '#3a484a'));
     g.fillRect(wall.x * sx, wall.y * sy, Math.max(1, wall.w * sx), Math.max(1, wall.h * sy));
   }
   [CONFIG.extractA, CONFIG.extractB].forEach(z => {
@@ -1723,12 +2463,23 @@ function drawMapTo(g, w, h, detailed) {
       g.beginPath(); g.arc(e.x * sx, e.y * sy, detailed ? 4 : 2.5, 0, Math.PI * 2); g.fill();
     }
   }
-  // 队友
+  // 队友（倒地队友以红色闪烁标记）
   for (const tm of teammates) {
     if (!tm || tm.alive === false) continue;
+    if (tm.downed) {
+      g.fillStyle = (performance.now() / 300 | 0) % 2 ? '#ff8f84' : '#e25649';
+      g.beginPath(); g.arc(tm.x * sx, tm.y * sy, detailed ? 5 : 3.2, 0, Math.PI * 2); g.fill();
+      if (detailed) {
+        g.fillStyle = '#ff8f84'; g.font = 'bold 10px sans-serif';
+        g.fillText('倒地 ' + Math.ceil(tm.downTimer || 0) + 's', tm.x * sx + 7, tm.y * sy + 3);
+      }
+      continue;
+    }
     g.fillStyle = '#79d2e0';
     g.beginPath(); g.arc(tm.x * sx, tm.y * sy, detailed ? 4 : 2.5, 0, Math.PI * 2); g.fill();
   }
+  // 战术标记
+  drawMapPings(g, sx, sy, detailed);
   // 玩家
   const px = player.x * sx, py = player.y * sy;
   g.fillStyle = 'rgba(255,255,255,0.16)';
@@ -1758,11 +2509,22 @@ function resize() {
 }
 window.addEventListener('resize', resize);
 
+function toggleMute() {
+  SFX.muted = !SFX.muted;
+  toast(SFX.muted ? '音效已静音' : '音效已开启');
+}
+
 window.addEventListener('keydown', e => {
+  const tag = e.target && e.target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable)) return;
   if (['Tab', 'Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
   keys[e.code] = true;
+  if (e.code === 'KeyN') { toggleMute(); return; }
   if (state !== 'playing') {
-    if (e.code === 'Escape' && state === 'paused') resumeGame();
+    if (e.code === 'Escape') {
+      if (WH.open) closeWarehouse();
+      else if (state === 'paused') resumeGame();
+    }
     return;
   }
   switch (e.code) {
@@ -1775,7 +2537,7 @@ window.addEventListener('keydown', e => {
       UI.tacticalMap.classList.toggle('hidden', !tacOpen);
       if (tacOpen) drawTacticalMap();
       break;
-    case 'KeyM': SFX.muted = !SFX.muted; toast(SFX.muted ? '音效已静音' : '音效已开启'); break;
+    case 'KeyM': pingAt(mouse.worldX, mouse.worldY); break;
     case 'KeyR': if (netMode === 'guest') inputQueue.push('reload'); else startReload(); break;
     case 'KeyG': if (netMode === 'guest') inputQueue.push('grenade'); else throwProjectile('grenade'); break;
     case 'KeyQ': if (netMode === 'guest') inputQueue.push('smoke'); else throwProjectile('smoke'); break;
@@ -1799,6 +2561,10 @@ window.addEventListener('keydown', e => {
       if (netMode === 'guest') inputQueue.push('flash');
       else { player.flashlight = !player.flashlight; SFX.ui(); }
       break;
+    case 'KeyV':
+      if (netMode === 'guest') inputQueue.push('secure');
+      else secureBest(player);
+      break;
   }
 });
 window.addEventListener('keyup', e => { keys[e.code] = false; });
@@ -1815,12 +2581,14 @@ canvas.addEventListener('mousedown', e => {
   SFX.init();
   if (state !== 'playing') return;
   if (e.button === 0) mouse.down = true;
+  if (e.button === 1) { e.preventDefault(); pingAt(mouse.x + cam.x, mouse.y + cam.y); return; }
   if (e.button === 2) mouse.right = true;
 });
 window.addEventListener('mouseup', e => {
   if (e.button === 0) mouse.down = false;
   if (e.button === 2) mouse.right = false;
 });
+canvas.addEventListener('auxclick', e => { if (e.button === 1) e.preventDefault(); });
 canvas.addEventListener('contextmenu', e => e.preventDefault());
 
 /* ============================================================
@@ -1849,6 +2617,124 @@ function toLobby() {
   UI.lobby.classList.remove('hidden');
   renderLobbyCards();
   updateNetUI();
+}
+
+/* ============================================================
+   仓库 / 本地档案界面
+   ============================================================ */
+const WH = { open: false, armedAt: 0 };
+
+function fmtNum(n) {
+  return String(Math.round(Number(n) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+function diffName(id) {
+  const d = DIFFICULTIES.find(x => x.id === id);
+  return d ? d.name : '普通行动';
+}
+function fmtWhen(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  const p = n => String(n).padStart(2, '0');
+  return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+}
+
+function renderWarehouse() {
+  const pf = Profile.snapshot();
+  $('whFunds').textContent = fmtNum(pf.funds);
+  $('whTotalEarned').textContent = fmtNum(pf.totalEarned);
+  $('whRaids').textContent = pf.raids;
+  $('whExtracts').textContent = pf.extracts;
+  $('whFailures').textContent = pf.failures;
+  $('whRate').textContent = pf.raids ? Math.round(pf.extracts / pf.raids * 100) + '%' : '0%';
+  $('whKills').textContent = pf.kills;
+  $('whBestLabel').textContent = pf.bestRaid ? '¥' + fmtNum(pf.bestRaid.loot) : '—';
+  $('whBestLabel').title = pf.bestRaid ? (diffName(pf.bestRaid.difficulty) + ' · 击杀 ' + pf.bestRaid.kills) : '';
+
+  $('whWeapons').innerHTML = Object.values(WEAPONS).map(w => {
+    const unlocked = Profile.isUnlocked(w.id);
+    const rule = Profile.unlockRule(w.id);
+    const miss = unlocked ? null : Profile.missingRequirement(w.id);
+    let action;
+    if (unlocked) action = '<div class="wh-w-state ok">已解锁</div>';
+    else if (miss) action = `<button class="btn tiny wh-unlock" data-unlock="${w.id}" disabled>${miss} · ¥${fmtNum(rule.price)}</button>`;
+    else if (pf.funds < rule.price) action = `<button class="btn tiny wh-unlock" data-unlock="${w.id}" disabled>资金不足 · ¥${fmtNum(rule.price)}</button>`;
+    else action = `<button class="btn tiny primary wh-unlock" data-unlock="${w.id}">解锁 ¥${fmtNum(rule.price)}</button>`;
+    return `
+      <div class="wh-weapon ${unlocked ? '' : 'locked'} ${sel.weapon === w.id ? 'equipped' : ''}">
+        <div class="wh-w-info">
+          <div class="wh-w-name">${w.name}${sel.weapon === w.id ? '<i class="wh-eq">当前主武器</i>' : ''}</div>
+          <div class="wh-w-tag">${w.tag} · 伤害 ${w.dmg} · 弹匣 ${w.mag} · 射速 ${w.rpm} RPM</div>
+        </div>
+        ${action}
+      </div>`;
+  }).join('');
+
+  const hist = $('whHistory');
+  if (!pf.history.length) {
+    hist.innerHTML = '<div class="empty-note">还没有行动记录，出击一次试试。</div>';
+  } else {
+    hist.innerHTML = pf.history.map(h => {
+      const hasSecEarn = !h.success && h.earned > 0;
+      const secMeta = h.secured > 0 ? ' · 安全箱 ¥' + fmtNum(h.secured) : '';
+      return `
+      <div class="wh-row ${h.success ? 'ok' : 'fail'}${hasSecEarn ? ' secured' : ''}">
+        <span class="wh-row-tag">${h.success ? '撤离成功' : '行动失败'}</span>
+        <span class="wh-row-diff">${diffName(h.difficulty)}</span>
+        <span class="wh-row-when">${fmtWhen(h.at)}</span>
+        <span class="wh-row-meta">击杀 ${h.kills} · 用时 ${fmtTime(h.elapsed)} · 搜刮 ${h.boxes}${secMeta}</span>
+        <b>${h.earned > 0 ? '+¥' + fmtNum(h.earned) : '¥0'}</b>
+      </div>`;
+    }).join('');
+  }
+}
+
+function openWarehouse() {
+  if (state !== 'lobby') return;
+  SFX.init(); SFX.ui();
+  WH.open = true; WH.armedAt = 0;
+  $('btnProfileReset').textContent = '清空本地存档';
+  renderWarehouse();
+  $('screenWarehouse').classList.remove('hidden');
+}
+
+function closeWarehouse() {
+  if (!WH.open) return;
+  WH.open = false;
+  $('screenWarehouse').classList.add('hidden');
+  renderLobbyCards();
+}
+
+function setupWarehouseUI() {
+  $('btnWarehouse').addEventListener('click', openWarehouse);
+  $('btnWarehouseClose').addEventListener('click', () => { SFX.ui(); closeWarehouse(); });
+  $('whWeapons').addEventListener('click', e => {
+    const btn = e.target.closest('[data-unlock]');
+    if (!btn || btn.disabled) return;
+    const id = btn.dataset.unlock;
+    const res = Profile.unlock(id);
+    if (!res.ok) { toast(res.reason || '无法解锁', 'warn'); return; }
+    SFX.loot();
+    toast('已解锁「' + WEAPONS[id].short + '」，可在配装中选用', 'loot');
+    renderWarehouse();
+    renderLobbyCards();
+  });
+  $('btnProfileReset').addEventListener('click', () => {
+    const btn = $('btnProfileReset');
+    const now = Date.now();
+    if (!WH.armedAt || now - WH.armedAt > 4000) {
+      WH.armedAt = now;
+      btn.textContent = '再点一次确认清空';
+      return;
+    }
+    WH.armedAt = 0;
+    Profile.reset();
+    sel.weapon = 'm4a1';
+    SFX.ui();
+    btn.textContent = '清空本地存档';
+    toast('本地存档已清空，已恢复默认档案', 'loot');
+    renderWarehouse();
+    renderLobbyCards();
+  });
 }
 
 /* ============================================================
@@ -2079,6 +2965,7 @@ lobbyWorld = buildWorld();
 renderLobbyCards();
 renderBriefMap();
 setupNetUI();
+setupWarehouseUI();
 updateNetUI();
 Net.connect();
 requestAnimationFrame(ts => { lastTs = ts; loop(ts); });

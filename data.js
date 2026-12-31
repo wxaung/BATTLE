@@ -16,7 +16,17 @@ const CONFIG = {
   interactRange: 62,
   pickupRange: 38,
   extractA: { x: 1200, y: 112, r: 86, hold: 8, openAt: 0, name: '北门撤离点' },
-  extractB: { x: 2250, y: 1530, r: 78, hold: 5, openAt: 60, name: '东南应急点' }
+  extractB: { x: 2250, y: 1530, r: 78, hold: 5, openAt: 60, name: '东南应急点' },
+  secureSlots: 2,   // 安全箱容量（格）：撤离失败时仅安全箱内物资可带回
+  // 倒地与救援（M4）
+  downTimer: 30,        // 倒地后等待救援的时间（秒），归零转为阵亡
+  reviveTime: 1.5,      // 队友按住 E 扶起所需时间（秒）
+  reviveRange: 64,      // 可救援距离
+  reviveHp: 0.3,        // 扶起后恢复的生命比例
+  reviveInvuln: 3,      // 扶起后的无敌时间（秒）
+  // Boss 与警戒（M5）
+  bossAlarm: 30,        // 击毙大坝指挥官后的全区警戒时长（秒）
+  bossTimeBonus: 60     // 击毙 Boss 后延长的撤离窗口（秒）
 };
 
 const OPERATORS = [
@@ -76,14 +86,15 @@ const PISTOL = {
 
 const DIFFICULTIES = [
   { id: 'normal', name: '普通行动', tag: 'NORMAL', desc: '9 名敌军 · 标准伤害，适合熟悉战区。', enemies: 9, dmgMul: 0.8, eliteChance: 0.22, rewardMul: 1 },
-  { id: 'hard', name: '困难行动', tag: 'HARD', desc: '13 名敌军 · 更多精锐，收益 +25%。', enemies: 13, dmgMul: 1.0, eliteChance: 0.4, rewardMul: 1.25 },
-  { id: 'extreme', name: '极限行动', tag: 'EXTREME', desc: '17 名敌军 · 狙击手与精锐密集，收益 +60%。', enemies: 17, dmgMul: 1.25, eliteChance: 0.58, rewardMul: 1.6 }
+  { id: 'hard', name: '困难行动', tag: 'HARD', desc: '13 名敌军 · 大坝指挥官坐镇 · 收益 +25%。', enemies: 13, dmgMul: 1.0, eliteChance: 0.4, rewardMul: 1.25 },
+  { id: 'extreme', name: '极限行动', tag: 'EXTREME', desc: '17 名敌军 · 指挥官与狙击手密集 · 收益 +60%。', enemies: 17, dmgMul: 1.25, eliteChance: 0.58, rewardMul: 1.6 }
 ];
 
 const ENEMY_TYPES = {
   scav: { name: '巡逻兵', hp: 65, armor: 0, speed: 128, sight: 340, range: 390, dmg: 9, fireRate: 0.28, spread: 0.14, color: '#c46b5c', radius: 14, drop: 40 },
   elite: { name: '精锐兵', hp: 105, armor: 55, speed: 150, sight: 460, range: 560, dmg: 14, fireRate: 0.2, spread: 0.085, color: '#d9534f', radius: 15, drop: 95 },
-  sniper: { name: '狙击手', hp: 75, armor: 20, speed: 96, sight: 680, range: 900, dmg: 38, fireRate: 1.45, spread: 0.018, color: '#b87333', radius: 14, drop: 130 }
+  sniper: { name: '狙击手', hp: 75, armor: 20, speed: 96, sight: 680, range: 900, dmg: 38, fireRate: 1.45, spread: 0.018, color: '#b87333', radius: 14, drop: 130 },
+  boss: { name: '大坝指挥官', hp: 520, armor: 180, speed: 118, sight: 560, range: 640, dmg: 18, fireRate: 0.17, spread: 0.065, color: '#c0392b', radius: 20, drop: 400 }
 };
 
 const CONTAINER_TYPES = {
@@ -91,7 +102,8 @@ const CONTAINER_TYPES = {
   weapon: { name: '武器箱', time: 1.7, rolls: [2, 3], color: '#7e91a3', tier: 1, ammo: true },
   safe: { name: '保险箱', time: 2.9, rolls: [2, 3], color: '#d6aa52', tier: 3 },
   med: { name: '补给箱', time: 1.1, rolls: [1, 2], color: '#6db38c', tier: 0, medical: true },
-  intel: { name: '情报终端', time: 2.2, rolls: [2, 2], color: '#69c7d0', tier: 2, alert: true }
+  intel: { name: '情报终端', time: 2.2, rolls: [2, 2], color: '#69c7d0', tier: 2, alert: true },
+  vault: { name: '金库箱', time: 2.6, rolls: [2, 3], color: '#e0b45a', tier: 3 }
 };
 
 const LOOT_POOL = {
@@ -101,15 +113,15 @@ const LOOT_POOL = {
     { name: '燃料罐', value: 130 }, { name: '工业轴承', value: 165 }
   ],
   mid: [
-    { name: '电子元件', value: 220 }, { name: '战术头盔', value: 310 },
-    { name: '军用手表', value: 390 }, { name: '加密硬盘', value: 470 },
-    { name: '医疗包', value: 150, med: 1 }, { name: '破片手雷', value: 120, grenade: 1 },
-    { name: '烟雾弹', value: 80, smoke: 1 }
+    { name: '电子元件', value: 220, size: 1 }, { name: '战术头盔', value: 310, size: 2 },
+    { name: '军用手表', value: 390, size: 1 }, { name: '加密硬盘', value: 470, size: 1 },
+    { name: '医疗包', value: 150, med: 1, size: 1 }, { name: '破片手雷', value: 120, grenade: 1, size: 1 },
+    { name: '烟雾弹', value: 80, smoke: 1, size: 1 }
   ],
   high: [
-    { name: '夜视仪', value: 640 }, { name: '军用芯片', value: 780 },
-    { name: '机密文件', value: 960 }, { name: '黄金条', value: 1280 },
-    { name: '战术目镜', value: 720 }
+    { name: '夜视仪', value: 640, size: 2 }, { name: '军用芯片', value: 780, size: 1 },
+    { name: '机密文件', value: 960, size: 1 }, { name: '黄金条', value: 1280, size: 2 },
+    { name: '战术目镜', value: 720, size: 1 }
   ]
 };
 
@@ -147,9 +159,12 @@ function segmentRectIntersect(x1, y1, x2, y2, rect) {
   return t0 <= t1;
 }
 
+// 墙体是否阻挡：已损毁或已打开的门锁不阻挡
+function wallBlocks(w) { return !!w && !w.dead && !(w.lock && w.open); }
+
 function hasLOS(walls, x1, y1, x2, y2) {
   for (let i = 0; i < walls.length; i++) {
-    if (walls[i].dead) continue;
+    if (!wallBlocks(walls[i])) continue;
     if (segmentRectIntersect(x1, y1, x2, y2, walls[i])) return false;
   }
   return true;
@@ -159,7 +174,7 @@ function resolveCircleWalls(ent, walls) {
   for (let pass = 0; pass < 2; pass++) {
     for (let i = 0; i < walls.length; i++) {
       const w = walls[i];
-      if (w.dead) continue;
+      if (!wallBlocks(w)) continue;
       const nx = clamp(ent.x, w.x, w.x + w.w);
       const ny = clamp(ent.y, w.y, w.y + w.h);
       let dx = ent.x - nx, dy = ent.y - ny;
@@ -192,7 +207,9 @@ function resolveCircleWalls(ent, walls) {
    ============================================================ */
 function buildWorld() {
   const walls = [];
-  const W = (x, y, w, h, type = 'concrete', color = null) => walls.push({ x, y, w, h, type, color, dead: false });
+  const W = (x, y, w, h, type = 'concrete', color = null, opts = null) => walls.push(
+    Object.assign({ x, y, w, h, type, color, dead: false }, opts || {})
+  );
 
   // 外围边界
   W(0, 0, WORLD.w, 40, 'boundary');
@@ -250,6 +267,20 @@ function buildWorld() {
   W(500, 960, 60, 60, 'crate'); W(700, 900, 60, 60, 'crate');
   W(260, 1020, 60, 60, 'crate'); W(360, 800, 60, 60, 'crate');
 
+  // 门禁密室（M5）：需要对应门禁卡按 E 开门才能进入，门锁阻挡移动 / 视线 / 子弹
+  // 蓝卡密室：坝体哨所西侧（室内含普通箱 + 金库箱）
+  W(1660, 560, 20, 160);
+  W(1660, 560, 180, 20);
+  W(1820, 560, 20, 160);
+  W(1660, 720, 60, 20); W(1790, 720, 50, 20);
+  W(1720, 720, 70, 20, 'door', null, { lock: 'blue', name: '蓝色门禁密室', open: false });
+  // 红卡密室：停车场东北（室内含武器箱 + 金库箱）
+  W(2140, 1000, 20, 140);
+  W(2140, 1000, 160, 20);
+  W(2280, 1000, 20, 140);
+  W(2140, 1120, 40, 20); W(2250, 1120, 50, 20);
+  W(2180, 1120, 70, 20, 'door', null, { lock: 'red', name: '红色门禁密室', open: false });
+
   const barrels = [
     { x: 1800, y: 320, r: 15, hp: 25, dead: false },
     { x: 2040, y: 320, r: 15, hp: 25, dead: false },
@@ -272,7 +303,10 @@ function buildWorld() {
     // 停车场
     [1740, 1200, 'common'], [2100, 1465, 'med'], [2240, 1080, 'weapon'],
     // 南部 / 出生区附近
-    [300, 1160, 'med'], [640, 1400, 'common'], [740, 1040, 'common'], [980, 1320, 'weapon']
+    [300, 1160, 'med'], [640, 1400, 'common'], [740, 1040, 'common'], [980, 1320, 'weapon'],
+    // 门禁密室内的高价值容器（金库箱）
+    [1745, 620, 'vault'], [1695, 690, 'vault'],
+    [2195, 1050, 'vault'], [2250, 1040, 'vault']
   ].map(([x, y, type]) => ({
     x, y, type, searched: false, progress: 0, items: [],
     cfg: CONTAINER_TYPES[type], r: 17
@@ -294,7 +328,10 @@ function buildWorld() {
     [2200, 650], [1250, 300], [1500, 1500]
   ];
 
-  return { walls, barrels, lootSpots, zones, enemySpawns, spawn: { x: 225, y: 1460 } };
+  // 大坝指挥官（Boss）坐镇位置：坝体哨所南侧通道
+  const bossSpawn = { x: 1900, y: 700 };
+
+  return { walls, barrels, lootSpots, zones, enemySpawns, bossSpawn, spawn: { x: 225, y: 1460 } };
 }
 
 function rollLoot(type) {
@@ -307,9 +344,12 @@ function rollLoot(type) {
     else if (cfg.tier === 2) pool = Math.random() < 0.45 ? LOOT_POOL.high : LOOT_POOL.mid;
     else if (cfg.tier === 1) pool = Math.random() < 0.35 ? LOOT_POOL.high : (Math.random() < 0.65 ? LOOT_POOL.mid : LOOT_POOL.low);
     else pool = Math.random() < 0.78 ? LOOT_POOL.low : LOOT_POOL.mid;
-    items.push(pick(pool));
+    items.push(Object.assign({}, pick(pool)));   // 克隆：避免改动物资池原始数据
   }
-  if (cfg.medical && Math.random() < 0.55) items.push({ name: '医疗包', value: 150, med: 1 });
+  if (cfg.medical && Math.random() < 0.55) items.push({ name: '医疗包', value: 150, med: 1, size: 1 });
+  // 门禁卡：情报终端概率掉落红色门禁卡，保险箱概率掉落蓝色门禁卡（金库箱不掉卡，避免自锁）
+  if (type === 'intel' && Math.random() < 0.6) items.push({ name: '红色门禁卡', value: 0, size: 1, key: 'red' });
+  if (type === 'safe' && Math.random() < 0.35) items.push({ name: '蓝色门禁卡', value: 0, size: 1, key: 'blue' });
   return items;
 }
 
