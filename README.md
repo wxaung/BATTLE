@@ -69,7 +69,7 @@ node scripts/build-exe.mjs
 
 **下载（Windows，v1.3.0）**：[Battle-v1.3.0-win64.exe](https://github.com/wxaung/BATTLE/releases/download/v1.3.0/Battle-v1.3.0-win64.exe)
 
-蓝奏云备用下载：https://wwbhe.lanzoum.com/i0bwU4ldegxc 密码：b5ua
+蓝奏云备用下载：https://wwbhe.lanzoum.com/ixBqI4ldlyyd密码:bdbi
 
 > GitHub Releases 附件不支持中文文件名，故下载文件名为 `Battle-v1.3.0-win64.exe`（内容即 `战斗.exe`）。exe 不提交进仓库，仅通过 Releases 分发。
 > 历史版本：[v1.0.0](https://github.com/wxaung/BATTLE/releases/tag/v1.0.0)（仅含最初版本玩法）。
