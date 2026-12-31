@@ -67,12 +67,12 @@ node scripts/build-exe.mjs
 
 脚本会读取 `server.js` 中的 `ASSETS` 列表、生成 SEA 配置与 blob、注入后输出 `战斗.exe`（约 83 MB，已被 `.gitignore` 忽略）。
 
-**下载（Windows，v1.3.0）**：[Battle-v1.3.0-win64.exe](https://github.com/wxaung/combat-extract-ops/releases/download/v1.3.0/Battle-v1.3.0-win64.exe)
+**下载（Windows，v1.3.0）**：[Battle-v1.3.0-win64.exe](https://github.com/wxaung/BATTLE/releases/download/v1.3.0/Battle-v1.3.0-win64.exe)
 
 蓝奏云备用下载：https://wwbhe.lanzoum.com/i0bwU4ldegxc 密码：b5ua
 
 > GitHub Releases 附件不支持中文文件名，故下载文件名为 `Battle-v1.3.0-win64.exe`（内容即 `战斗.exe`）。exe 不提交进仓库，仅通过 Releases 分发。
-> 历史版本：[v1.0.0](https://github.com/wxaung/combat-extract-ops/releases/tag/v1.0.0)（仅含最初版本玩法）。
+> 历史版本：[v1.0.0](https://github.com/wxaung/BATTLE/releases/tag/v1.0.0)（仅含最初版本玩法）。
 
 ## 版本记录
 
