@@ -210,14 +210,15 @@ const server = http.createServer((req, res) => {
   try { urlPath = decodeURIComponent(new URL(req.url, 'http://localhost').pathname); } catch (e) { res.writeHead(400); res.end(); return; }
   if (urlPath === '/') urlPath = '/index.html';
   const rel = urlPath.replace(/^\/+/, '');
+  // 白名单：只对外提供 ASSETS 中的游戏文件（SEA 与普通 Node 模式一致），项目内其他文件一律 404
+  if (!ASSETS.includes(rel)) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('Not Found'); return; }
   if (IN_SEA) {
-    if (!ASSETS.includes(rel)) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('Not Found'); return; }
     const data = Buffer.from(sea.getAsset(rel));
     res.writeHead(200, { 'Content-Type': MIME[path.extname(rel)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
     res.end(data);
     return;
   }
-  const file = path.join(ROOT, path.normalize(urlPath).replace(/^(\.\.[\/\\])+/, ''));
+  const file = path.join(ROOT, rel);
   if (!file.startsWith(ROOT)) { res.writeHead(403); res.end(); return; }
   fs.readFile(file, (err, data) => {
     if (err) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('Not Found'); return; }
