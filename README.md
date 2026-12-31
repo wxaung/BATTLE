@@ -67,11 +67,25 @@ node scripts/build-exe.mjs
 
 脚本会读取 `server.js` 中的 `ASSETS` 列表、生成 SEA 配置与 blob、注入后输出 `战斗.exe`（约 83 MB，已被 `.gitignore` 忽略）。
 
-**下载（Windows，v1.0.0）**：[Battle-v1.0.0-win64.exe](https://github.com/wxaung/combat-extract-ops/releases/download/v1.0.0/Battle-v1.0.0-win64.exe)
- 
-蓝奏云https://wwbhe.lanzoum.com/i0bwU4ldegxc 密码:b5ua
-> GitHub Releases 附件不支持中文文件名，故下载文件名为 `Battle-v1.0.0-win64.exe`（内容即 `战斗.exe`）。exe 不提交进仓库，仅通过 Releases 分发。
-> 注意：Releases 中的 v1.0.0 附件尚未包含仓库、安全箱、战术标记、倒地救援与 Boss/门禁等后续版本内容（当前源码版本 v1.3.0 已重新打包为本地 `战斗.exe`，待发布）；体验最新功能请直接运行本仓库代码（`node server.js`）或本地重新打包。
+**下载（Windows，v1.3.0）**：[Battle-v1.3.0-win64.exe](https://github.com/wxaung/combat-extract-ops/releases/download/v1.3.0/Battle-v1.3.0-win64.exe)
+
+蓝奏云备用下载：https://wwbhe.lanzoum.com/i0bwU4ldegxc 密码：b5ua
+
+> GitHub Releases 附件不支持中文文件名，故下载文件名为 `Battle-v1.3.0-win64.exe`（内容即 `战斗.exe`）。exe 不提交进仓库，仅通过 Releases 分发。
+> 历史版本：[v1.0.0](https://github.com/wxaung/combat-extract-ops/releases/tag/v1.0.0)（仅含最初版本玩法）。
+
+## 版本记录
+
+### v1.3.0
+- **仓库与档案**（`profile.js`）：资金、撤离/失败次数、击杀与最佳单局本地留存；MP7（¥1,200）、AK-12（¥2,400）、AWM（¥5,200 且累计撤离 3 次）可用资金解锁。
+- **安全箱与分层死亡惩罚**：2 格安全箱（按 `V` 装填价值最高组合），撤离成功全额入账，阵亡/超时仅安全箱内物资入账。
+- **战术标记**：`M` / 鼠标中键打点，自动识别敌人 / 物资 / 注意，联机全队同步。
+- **倒地与救援**（联机）：生命归零进入 30 秒倒地，队友按住 `E` 1.5 秒扶起并给予 3 秒无敌。
+- **大坝指挥官 Boss 与门禁密室**：困难及以上难度投放 Boss 与 2 名精锐护卫，击毙后全区警戒 30 秒、撤离窗口 +60 秒；地图新增蓝卡 / 红卡两间密室与金库箱。
+- **工程化**：`npm test` 冒烟测试（429 项断言）、`npm run verify`、CI 自动跑测试、`scripts/build-exe.mjs` 一键打包 exe；静音键由 `M` 改为 `N`。
+
+### v1.0.0
+- 首个版本：网页战术撤离射击 + 2–4 人实时联机。
 
 ## 文件
 
