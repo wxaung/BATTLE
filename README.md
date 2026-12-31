@@ -40,7 +40,11 @@ node server.js
 
 ## 单文件 exe
 
-使用 Node 22 SEA + postject 可将 Node 运行时、`server.js` 与 5 个网页文件打包成单个 `战斗.exe`，双击即可运行（无需安装 Node）。建议把 exe 放在 GitHub Releases 供下载，不要提交进仓库。
+使用 Node 22 SEA + postject 可将 Node 运行时、`server.js` 与 5 个网页文件打包成单个 `战斗.exe`，双击即可运行（无需安装 Node）。
+
+**下载（Windows，v1.0.0）**：[Battle-v1.0.0-win64.exe](https://github.com/wxaung/combat-extract-ops/releases/download/v1.0.0/Battle-v1.0.0-win64.exe)
+
+> GitHub Releases 附件不支持中文文件名，故下载文件名为 `Battle-v1.0.0-win64.exe`（内容即 `战斗.exe`）。exe 不提交进仓库，仅通过 Releases 分发。
 
 ## 文件
 
