@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>战斗 | 网页战术撤离射击</title>
+<link rel="stylesheet" href="style.css">
+<script async src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-analytics@latest/lib/analytics.global.js"></script>
+</head>
+<body>
+<div id="app">
+  <canvas id="gameCanvas"></canvas>
+  <div id="scanlines"></div>
+  <div id="vignette"></div>
+  <div id="damageFlash"></div>
+
+  <!-- ============ 战斗 HUD ============ -->
+  <div id="hud" class="hidden">
+    <div class="hud-top-left">
+      <div class="hud-card raid-timer">
+        <div class="card-label">行动剩余时间</div>
+        <div class="timer-value" id="timerValue">08:00</div>
+        <div class="raid-meta">
+          <span id="difficultyTag">普通</span>
+          <span class="dot">·</span>
+          <span id="areaName">出生区</span>
+        </div>
+      </div>
+      <div class="hud-card extract-status" id="extractStatus">
+        <div class="card-label">撤离点状态</div>
+        <div class="extract-row"><i class="blip green"></i><span>北门撤离点</span><b id="exAState">开放</b></div>
+        <div class="extract-row"><i class="blip amber"></i><span>东南应急点</span><b id="exBState">待开放</b></div>
+      </div>
+    </div>
+
+    <div class="hud-top-center">
+      <div id="toastStack"></div>
+      <div id="interactBox" class="hidden">
+        <div class="interact-title" id="interactTitle">搜索物资箱</div>
+        <div class="interact-bar"><div class="interact-fill" id="interactFill"></div></div>
+        <div class="interact-key">按住 <kbd>E</kbd> 搜刮</div>
+      </div>
+      <div id="extractBox" class="hidden">
+        <div class="interact-title">正在撤离 · 保持区域内</div>
+        <div class="interact-bar extract"><div class="interact-fill" id="extractFill"></div></div>
+        <div class="interact-key" id="extractHint">警告：撤离期间可能有敌人增援</div>
+      </div>
+    </div>
+
+    <div class="hud-top-right">
+      <div class="minimap-wrap">
+        <canvas id="minimap" width="188" height="134"></canvas>
+        <div class="minimap-label">TACTICAL MAP <span id="enemyCount">0 敌情</span></div>
+      </div>
+      <div class="hud-card loot-card">
+        <div class="card-label">已搜刮物资</div>
+        <div class="loot-value"><span class="yen">¥</span><span id="lootValue">0</span></div>
+        <div class="loot-sub"><span id="killCount">击杀 0</span><span id="itemCount">物品 0</span></div>
+      </div>
+    </div>
+
+    <div class="hud-bottom-left">
+      <div class="operator-badge">
+        <div class="op-avatar" id="opAvatar">突</div>
+        <div class="op-info">
+          <div class="op-name" id="opName">锋刃 · 突击兵</div>
+          <div class="op-status" id="opStatus">状态正常</div>
+        </div>
+      </div>
+      <div class="vitals">
+        <div class="vital-row">
+          <span class="vital-tag">HP</span>
+          <div class="vital-track"><div class="vital-fill hp" id="hpFill"></div></div>
+          <span class="vital-num" id="hpNum">100</span>
+        </div>
+        <div class="vital-row">
+          <span class="vital-tag">ARM</span>
+          <div class="vital-track"><div class="vital-fill arm" id="armFill"></div></div>
+          <span class="vital-num" id="armNum">100</span>
+        </div>
+        <div class="vital-row">
+          <span class="vital-tag">STA</span>
+          <div class="vital-track"><div class="vital-fill sta" id="staFill"></div></div>
+          <span class="vital-num" id="staNum">100</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="hud-bottom-right">
+      <div class="gear-bar">
+        <div class="gear-slot" id="slotG"><kbd>G</kbd><span class="gear-icon">✹</span><span class="gear-name">破片雷</span><b id="grenadeNum">2</b></div>
+        <div class="gear-slot" id="slotQ"><kbd>Q</kbd><span class="gear-icon">≈</span><span class="gear-name">烟雾弹</span><b id="smokeNum">1</b></div>
+        <div class="gear-slot" id="slotH"><kbd>H</kbd><span class="gear-icon">✚</span><span class="gear-name">医疗包</span><b id="medNum">2</b></div>
+        <div class="gear-slot" id="slotF"><kbd>F</kbd><span class="gear-icon">◇</span><span class="gear-name">手电</span><b id="flashState">开</b></div>
+      </div>
+      <div class="weapon-card">
+        <div class="weapon-main">
+          <div class="weapon-name" id="weaponName">M4A1 突击步枪</div>
+          <div class="weapon-mode" id="weaponMode">全自动 · 1 主武器</div>
+          <div class="ammo-display"><span id="ammoMag">30</span><span class="ammo-sep">/</span><span id="ammoReserve">120</span></div>
+        </div>
+        <div class="reload-track" id="reloadTrack"><div class="reload-fill" id="reloadFill"></div></div>
+      </div>
+    </div>
+
+    <div class="hud-hint">WASD 移动 · 鼠标瞄准/左键射击 · 右键精准瞄准 · Shift 冲刺 · C 蹲伏 · E 搜刮 · R 换弹 · 1/2 切枪 · Tab 战术地图 · Esc 暂停</div>
+    <div id="tacticalMap" class="hidden">
+      <div class="tac-title">战术地图 <span>TAB 关闭</span></div>
+      <canvas id="tacCanvas" width="720" height="510"></canvas>
+      <div class="tac-legend">
+        <span><i class="legend-dot player"></i> 我方干员</span>
+        <span><i class="legend-dot enemy"></i> 已发现敌情</span>
+        <span><i class="legend-dot loot"></i> 物资容器</span>
+        <span><i class="legend-dot extract"></i> 撤离点</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 战前大厅 / 配装 ============ -->
+  <div id="screenLobby" class="overlay">
+    <div class="lobby-shell">
+      <header class="lobby-header">
+        <div class="brand">
+          <div class="brand-mark">Δ</div>
+          <div>
+            <div class="brand-title">战斗</div>
+            <div class="brand-sub">战术撤离射击 · 网页版</div>
+          </div>
+        </div>
+        <div class="header-right">
+          <div class="status-pill"><i class="blip green"></i> 战区可进入</div>
+          <button class="icon-btn" id="btnMuteLobby" title="静音切换">♪</button>
+        </div>
+      </header>
+
+      <div class="lobby-body">
+        <section class="panel loadout-panel">
+          <div class="panel-head"><span class="num">01</span> 干员选择 <small>OPERATOR</small></div>
+          <div class="card-grid three" id="operatorGrid"></div>
+
+          <div class="panel-head"><span class="num">02</span> 主武器配置 <small>PRIMARY WEAPON</small></div>
+          <div class="card-grid two" id="weaponGrid"></div>
+
+          <div class="panel-head"><span class="num">03</span> 行动难度 <small>DIFFICULTY</small></div>
+          <div class="card-grid three" id="difficultyGrid"></div>
+
+          <div class="deploy-row">
+            <div class="deploy-note">
+              <div>目标：搜刮高价值物资并抵达撤离点</div>
+              <div class="muted">阵亡将丢失本局携带物资 · 撤离成功计入总收益</div>
+            </div>
+            <button class="deploy-btn" id="btnDeploy"><span>开始行动</span> <i>DEPLOY →</i></button>
+          </div>
+        </section>
+
+        <aside class="panel briefing-panel">
+          <div class="panel-head"><span class="num">04</span> 联机作战 <small>CO-OP · 2-4 人</small></div>
+          <div class="online-box">
+            <div class="online-status"><i class="blip" id="netBlip"></i><span id="netStatus">正在连接联机服务…</span></div>
+            <div class="online-row">
+              <input type="text" id="playerName" class="net-input" placeholder="干员代号" maxlength="12" value="干员">
+              <button class="btn small" id="btnCreateRoom">创建房间</button>
+            </div>
+            <div class="online-row">
+              <input type="text" id="joinCode" class="net-input code-input" placeholder="输入 4 位房间码" maxlength="4">
+              <button class="btn small" id="btnJoinRoom">加入</button>
+            </div>
+            <div class="online-row server-row">
+              <input type="text" id="serverUrl" class="net-input" placeholder="服务器地址（可填房主地址）">
+              <button class="btn small" id="btnConnectServer">连接</button>
+              <button class="btn small ghost" id="btnUsePublic" title="切换到公网服务器，与异地朋友联机">公网</button>
+            </div>
+            <div class="server-hint" id="serverHint">异地联机：点「公网」切换到公网服务器后创建房间，再分享链接给朋友</div>
+            <div id="roomInfo" class="hidden">
+              <div class="room-code-row"><span>房间码</span><b id="roomCode">----</b><button class="btn tiny" id="btnCopyCode">复制</button></div>
+              <div class="share-link-row" id="shareLinkRow">
+                <div class="share-link-head"><span>分享链接</span><button class="btn tiny" id="btnCopyLink">复制链接</button></div>
+                <div class="share-link-url" id="shareLinkUrl">—</div>
+                <div class="share-link-hint" id="shareLinkHint">创建房间后生成，朋友打开即可加入</div>
+              </div>
+              <div class="room-members" id="roomMembers"></div>
+              <div class="online-row room-actions">
+                <button class="btn primary small" id="btnNetStart">联机开始行动</button>
+                <button class="btn small ghost" id="btnLeaveRoom">离开房间</button>
+              </div>
+              <div class="online-note" id="roomNote">房主统一决定难度与地图，全队共享物资与撤离。</div>
+            </div>
+          </div>
+          <div class="panel-head"><span class="num">05</span> 行动简报 <small>BRIEFING</small></div>
+          <div class="brief-map" id="briefMap"></div>
+          <div class="brief-section">
+            <h4>撤离规则</h4>
+            <ul>
+              <li><b>北门撤离点</b>：开局开放，需在绿色烟雾区内停留 8 秒</li>
+              <li><b>东南应急点</b>：开局 60 秒后开放，停留 5 秒撤离</li>
+              <li>撤离读条过半会触发敌方增援，注意警戒</li>
+              <li>倒计时结束未能撤离视为行动失败</li>
+            </ul>
+          </div>
+          <div class="brief-section">
+            <h4>战术要点</h4>
+            <ul>
+              <li>按住 <kbd>E</kbd> 搜刮物资箱，保险箱价值最高但耗时更长</li>
+              <li>开火与冲刺会产生噪音，吸引附近 AI 巡逻兵</li>
+              <li>使用 <kbd>Q</kbd> 烟雾弹遮蔽视线，<kbd>G</kbd> 破片雷清场</li>
+              <li>红色油桶可射击引爆，产生连锁伤害</li>
+              <li><kbd>C</kbd> 蹲伏降低脚步声并提升射击精度</li>
+            </ul>
+          </div>
+          <div class="brief-stats" id="careerStats">
+            <div><span>累计撤离</span><b id="statExtracts">0</b></div>
+            <div><span>累计收益</span><b id="statEarnings">¥0</b></div>
+            <div><span>总击杀</span><b id="statKills">0</b></div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 暂停 ============ -->
+  <div id="screenPause" class="overlay hidden">
+    <div class="dialog">
+      <div class="dialog-tag">ACTION PAUSED</div>
+      <h2>行动已暂停</h2>
+      <p>战区计时已冻结，整理战术后再继续推进。</p>
+      <div class="dialog-actions">
+        <button class="btn primary" id="btnResume">继续行动</button>
+        <button class="btn" id="btnRestart">重新部署</button>
+        <button class="btn ghost" id="btnToLobby">撤回大厅</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 结算 ============ -->
+  <div id="screenResult" class="overlay hidden">
+    <div class="dialog result-dialog">
+      <div class="dialog-tag" id="resultTag">MISSION COMPLETE</div>
+      <h2 id="resultTitle">撤离成功</h2>
+      <p id="resultDesc">已成功携带物资撤离战区。</p>
+      <div class="result-grid">
+        <div class="result-cell"><span>搜刮收益</span><b id="resLoot">¥0</b></div>
+        <div class="result-cell"><span>击杀敌兵</span><b id="resKills">0</b></div>
+        <div class="result-cell"><span>行动用时</span><b id="resTime">00:00</b></div>
+        <div class="result-cell"><span>搜刮容器</span><b id="resBoxes">0</b></div>
+      </div>
+      <div class="result-loot" id="resLootList"></div>
+      <div class="dialog-actions">
+        <button class="btn primary" id="btnAgain">再次部署</button>
+        <button class="btn ghost" id="btnResultLobby">返回大厅</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="net.js"></script>
+<script src="data.js"></script>
+<script src="game.js"></script>
+</body>
+</html>

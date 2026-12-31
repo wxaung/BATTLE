@@ -1,0 +1,10 @@
+战斗.exe
+*.exe
+node_modules/
+.build/
+sea-config.json
+sea-prep.blob
+.wbapp_*.genie
+.workbuddy/
+.DS_Store
+*.log
