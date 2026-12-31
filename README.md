@@ -2,25 +2,6 @@
 
 一款零外部依赖的俯视角战术撤离射击小游戏，支持 **2–4 人实时联机合作**（房主权威同步）。
 
-## 运行
-
-```bash
-node server.js
-```
-
-默认监听 `0.0.0.0:8787`，浏览器打开 `http://127.0.0.1:8787`。可用环境变量 `PORT`、`HOST`、`NO_BROWSER=1`。
-
-## 测试与校验
-
-```bash
-npm run check   # 所有 JS 语法检查
-npm test        # 冒烟测试：Node vm 模拟浏览器环境加载真实脚本，429 项断言（M1–M5）
-npm run verify  # 以上两项一起跑
-```
-
-- `test/smoke.mjs` 覆盖：档案与仓库结算、安全箱与分层死亡惩罚、战术标记、联机快照/事件、倒地与救援、Boss 与门禁密室。
-- CI（`.github/workflows/ci.yml`）在每次 push / PR 时自动执行 `npm run check` 与 `npm test`。
-
 ## 玩法
 
 - 战前配装：3 名干员（突击兵 / 侦察兵 / 支援兵）、4 把主武器（M4A1 / AK-12 / MP7 / AWM）+ G18 副武器、3 档难度。
@@ -57,19 +38,8 @@ npm run verify  # 以上两项一起跑
 3. 房主点 **联机开始行动**，全队进入同一战局。
 4. 若自行部署到其他域名，请同步修改 `game.js` 中的 `PUBLIC_SERVER` / `PUBLIC_HOST` 与 `net.js` 中的分享码继承域名。
 
-## 单文件 exe
-
-使用 Node 22 SEA + postject 可将 Node 运行时、`server.js` 与 6 个网页文件打包成单个 `战斗.exe`，双击即可运行（无需安装 Node）。重新打包：
-
-```bash
-node scripts/build-exe.mjs
-```
-
-脚本会读取 `server.js` 中的 `ASSETS` 列表、生成 SEA 配置与 blob、注入后输出 `战斗.exe`（约 83 MB，已被 `.gitignore` 忽略）。
-
 **下载（Windows，v1.3.0）**：[Battle-v1.3.0-win64.exe](https://github.com/wxaung/BATTLE/releases/download/v1.3.0/Battle-v1.3.0-win64.exe)
 
-蓝奏云备用下载：https://wwbhe.lanzoum.com/ixBqI4ldlyyd密码:bdbi
 
 > GitHub Releases 附件不支持中文文件名，故下载文件名为 `Battle-v1.3.0-win64.exe`（内容即 `战斗.exe`）。exe 不提交进仓库，仅通过 Releases 分发。
 > 历史版本：[v1.0.0](https://github.com/wxaung/BATTLE/releases/tag/v1.0.0)（仅含最初版本玩法）。
@@ -81,7 +51,7 @@ node scripts/build-exe.mjs
 - **安全箱与分层死亡惩罚**：2 格安全箱（按 `V` 装填价值最高组合），撤离成功全额入账，阵亡/超时仅安全箱内物资入账。
 - **战术标记**：`M` / 鼠标中键打点，自动识别敌人 / 物资 / 注意，联机全队同步。
 - **倒地与救援**（联机）：生命归零进入 30 秒倒地，队友按住 `E` 1.5 秒扶起并给予 3 秒无敌。
-- **大坝指挥官 Boss 与门禁密室**：困难及以上难度投放 Boss 与 2 名精锐护卫，击毙后全区警戒 30 秒、撤离窗口 +60 秒；地图新增蓝卡 / 红卡两间密室与金库箱。
+- **指挥官 Boss 与门禁密室**：困难及以上难度投放 Boss 与 2 名精锐护卫，击毙后全区警戒 30 秒、撤离窗口 +60 秒；地图新增蓝卡 / 红卡两间密室与金库箱。
 - **工程化**：`npm test` 冒烟测试（429 项断言）、`npm run verify`、CI 自动跑测试、`scripts/build-exe.mjs` 一键打包 exe；静音键由 `M` 改为 `N`。
 
 ### v1.0.0
